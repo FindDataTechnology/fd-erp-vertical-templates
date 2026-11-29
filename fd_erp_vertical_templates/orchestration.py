@@ -282,11 +282,22 @@ class ProcurementOrchestrator:
         """采购单当前态（含供应商回执终态：accepted/rejected）。"""
         return str(self._latest(po_ref).get("status") or "")
 
+    def _po_lines(self, po_ref: str) -> list[dict[str, Any]]:
+        """采购行只在 `proposed` 事件里；后续状态事件不带行。"""
+        for ev in self._events():
+            if ev.get("record") == "purchase_order" and ev.get("ref") == po_ref:
+                lines = (ev.get("payload") or {}).get("lines")
+                if lines:
+                    return [dict(x) for x in lines]
+        return []
+
     def purchase_order(self, po_ref: str) -> dict[str, Any]:
-        """采购单当前态（含行）；不存在或非采购单如实 NOT_FOUND。"""
-        row = self._latest(po_ref)
+        """采购单当前态（注入采购行）；不存在或非采购单如实 NOT_FOUND。"""
+        row = dict(self._latest(po_ref))
         if row.get("record") != "purchase_order":
             raise TemplateError("NOT_FOUND", f"采购订单不存在：{po_ref}")
+        row["payload"] = dict(row.get("payload") or {})
+        row["payload"]["lines"] = self._po_lines(po_ref)
         return row
 
     def received_lines(self, po_ref: str) -> list[dict[str, Any]]:
@@ -420,6 +431,8 @@ class ProcurementOrchestrator:
                                 f"采购订单未推送/未接单不得录到货预告：{po_ref}")
         if not lines:
             raise TemplateError("INVALID_ARGUMENT", "到货预告行不得为空")
+        # 超收硬拒暂不做：既有采购量与到货行可能使用不同计量单位（件/箱），
+        # 无换算直接比较会把正常到货判成超收。三方匹配会如实报数量差异。
         ref = _ref("AN", f"{self._tenant}|{po_ref}|{uuid.uuid4().hex}")
         self._append({"record": "arrival_notice", "ref": ref,
                       "event": "created", "status": "open",
