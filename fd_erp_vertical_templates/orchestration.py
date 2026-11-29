@@ -430,6 +430,23 @@ class ProcurementOrchestrator:
 
     # ---- 4) 到货预告 ----
 
+    def _to_purchase_unit(self, code: str, qty: Any, from_unit: str,
+                          to_unit: str) -> Decimal | None:
+        """按商品主档单位表把数量换算到采购单位；不可换算返回 None（不猜）。"""
+        value = _dec(qty, "到货数量")
+        src = str(from_unit or "").strip()
+        dst = str(to_unit or "").strip()
+        if not src or not dst or src == dst:
+            return value
+        product = self._master.find_by_code("product", code)
+        if product is None:
+            return None
+        rates = {str(u.get("unit")): _dec(u.get("rate"), "单位换算率")
+                 for u in product["payload"].get("units") or []}
+        if src not in rates or dst not in rates or rates[dst] == 0:
+            return None
+        return value * rates[src] / rates[dst]
+
     def record_arrival_notice(self, po_ref: str, lines: list[dict[str, Any]], *,
                               expected_day: str | None = None,
                               requested_by: str | None = None) -> dict[str, Any]:
@@ -440,8 +457,38 @@ class ProcurementOrchestrator:
                                 f"采购订单未推送/未接单不得录到货预告：{po_ref}")
         if not lines:
             raise TemplateError("INVALID_ARGUMENT", "到货预告行不得为空")
-        # 超收硬拒暂不做：既有采购量与到货行可能使用不同计量单位（件/箱），
-        # 无换算直接比较会把正常到货判成超收。三方匹配会如实报数量差异。
+        # 超收硬拒：按商品单位换算到采购单位后累计比较；单位不可换算时交给
+        # 三方匹配如实报数量差异，不猜。
+        ordered: dict[str, tuple[Decimal, str]] = {}
+        for ln in self._po_lines(po_ref):
+            code = str(ln.get("product_code") or "")
+            if code:
+                ordered[code] = (_dec(ln.get("qty"), "采购量"),
+                                 str(ln.get("purchase_unit") or ""))
+        already: dict[str, Decimal] = {}
+        for rec in self.received_lines(po_ref):
+            code = rec["product_code"]
+            conv = self._to_purchase_unit(code, rec["qty"], rec.get("unit") or "",
+                                          ordered.get(code, (Decimal(0), ""))[1])
+            if conv is not None:
+                already[code] = already.get(code, Decimal(0)) + conv
+        for idx, ln in enumerate(lines, start=1):
+            code = str(ln.get("product_code") or ln.get("product") or "").strip()
+            if not code or code not in ordered:
+                continue
+            cap, unit = ordered[code]
+            conv = self._to_purchase_unit(code, ln.get("qty"), ln.get("unit") or "",
+                                          unit)
+            if conv is None:
+                continue
+            total = already.get(code, Decimal(0)) + conv
+            if total > cap:
+                raise TemplateError(
+                    "INVALID_ARGUMENT",
+                    f"超收（第 {idx} 行）：{code} 采购 {_fmt(cap)} {unit}，"
+                    f"本次折算后累计 {_fmt(total)} {unit}",
+                    detail={"product_code": code, "ordered": _fmt(cap),
+                            "requested": _fmt(conv), "unit": unit})
         ref = _ref("AN", f"{self._tenant}|{po_ref}|{uuid.uuid4().hex}")
         self._append({"record": "arrival_notice", "ref": ref,
                       "event": "created", "status": "open",
