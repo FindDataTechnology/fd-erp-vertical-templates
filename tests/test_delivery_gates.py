@@ -466,6 +466,18 @@ def test_not_claimable_block_equals_generator(claim_gate):
     assert "谦面市场已 live 上架、registry 快照已 live 写入" not in text
 
 
+def test_matrix_in_absent_sibling_is_warning_not_failure(claim_gate):
+    """单仓 checkout：矩阵所属 fd-erp 仓整个不在场 → 无法核验（warning），不判红。"""
+    from pathlib import Path as _P
+    doc = _P(__file__).parent / "fixtures" / "board-doc-erp-README.md"
+    result = claim_gate.check(
+        board_doc=doc,
+        coverage_matrix=_P("/nonexistent-workspace/fd-erp/shared/coverage-matrix.json"))
+    assert result["ok"] is True, result["violations"]
+    assert any(w["code"] == "COVERAGE_MATRIX_UNVERIFIABLE"
+               for w in result["warnings"]), result["warnings"]
+
+
 def test_hand_edited_block_is_red(tmp_path, claim_gate):
     """4.6 负例：在生成块里手改一行 → 红（块漂移）。"""
     doc = _prepare_doc(tmp_path, claim_gate)
