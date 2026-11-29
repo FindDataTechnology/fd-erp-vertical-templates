@@ -249,6 +249,15 @@ class ProcurementOrchestrator:
 
     def confirm_purchase_order(self, request_id: str,
                                *, decided_by: str = "owner") -> dict[str, Any]:
+        pending = next((e for e in self._events()
+                        if e.get("record") == "purchase_order"
+                        and e.get("request_id") == request_id
+                        and e.get("status") == "pending"), None)
+        if pending is not None and str(pending.get("requested_by")) == str(decided_by):
+            raise TemplateError(
+                "INVALID_ARGUMENT",
+                "采购单须由独立审批人确认：拟稿人不得自批",
+                detail={"request_id": request_id, "actor": str(decided_by)})
         target = self._confirm(request_id, decided_by)
         po = self._latest(target["ref"])
         return {"ref": po["ref"], "status": po["status"],
@@ -1013,6 +1022,38 @@ class OrderOrchestrator:
                 "payment_ref": payment_ref, "duplicate": False,
                 "amount": _fmt(amt), "currency": currency,
                 "requires_posting": False}
+
+    def cancel_prepaid_order(self, order_ref: str, reason: str, *,
+                             requested_by: str = "storefront") -> dict[str, Any]:
+        """取消**未付款的预付单**（零售/ACP）：不触核信用与资金。
+
+        与 `cancel_order` 的差别只有一条：预付单没有信用占用，取消只留痕，不调
+        `release_credit`（那条路会把 customer_id=None 交给内核）。已到账或已确认的
+        单不可取消——退款不在这条链路里。
+        """
+        ev = self._latest(order_ref)
+        payload = ev.get("payload") or {}
+        if ev.get("record") != "order" or payload.get("settlement_mode") != "prepaid":
+            raise TemplateError("NOT_FOUND", f"预付单不存在：{order_ref}")
+        if ev.get("status") in ("cancelled",):
+            return {"order_ref": order_ref, "status": "cancelled", "duplicate": True}
+        if ev.get("status") != "pending":
+            raise TemplateError("WORKFLOW_STATE",
+                                f"订单不可取消（当前 {ev.get('status')}）：{order_ref}")
+        if any(e.get("record") == "payment_received"
+               and e.get("order_ref") == order_ref
+               and e.get("status") == "accepted"
+               for e in self._events()):
+            raise TemplateError("WORKFLOW_STATE",
+                                f"订单已到账，不可取消（退款不在本链路）：{order_ref}")
+        self._append({"record": "order", "ref": order_ref,
+                      "event": "cancelled", "status": "cancelled",
+                      "payload": {"reason": reason,
+                                  "settlement_mode": "prepaid"},
+                      "requested_by": requested_by,
+                      "note": "预付单取消：无信用占用可回冲，仅留痕"})
+        return {"order_ref": order_ref, "status": "cancelled",
+                "duplicate": False}
 
     def cancel_order(self, order_ref: str, reason: str, *,
                      requested_by: str = "agent") -> dict[str, Any]:
