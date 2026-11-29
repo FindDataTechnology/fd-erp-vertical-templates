@@ -464,12 +464,12 @@
     "官网已 deploy",
     "官网已上线"
    ],
-   "reason": "官网 ERP 落地页为可发布工件 + 本地校验证据；site deploy 需真实凭据，属独立发布步骤",
-   "asserts_live": "official-web.deploy",
+   "reason": "官网路径 /erp-docs/ 实测 404，未挂载；独立域名 erp.finddatatech.cloud 已 live，但本 claim 只约束官网路径，不以任一面冒充另一面",
+   "asserts_live": "official-web.erp-docs-path",
    "evidence": [
     {
      "kind": "surface",
-     "ref": "official-web.deploy"
+     "ref": "official-web.erp-docs-path"
     }
    ],
    "targets": [
