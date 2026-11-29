@@ -120,7 +120,7 @@ def test_gap_register_has_four_required_items():
 
 
 def test_gap_register_matches_cross_repo_measurement():
-    """3.8 正例：与跨仓实测一致（银联/WMS/金蝶 open，支付接线 resolved）。"""
+    """3.8 正例：与跨仓实测一致（银联/WMS open，支付与金蝶执行器已 resolved）。"""
     _require(CONNECTOR_CATALOG, CONNECTOR_PROVIDERS)
     result = gaps_check()
     assert result["ok"] is True, result["violations"]
@@ -128,7 +128,7 @@ def test_gap_register_matches_cross_repo_measurement():
     assert verdicts["unionpay-no-provider"] == "open"
     assert verdicts["wms-no-provider"] == "open"
     assert verdicts["payments-not-wired"] == "resolved"
-    assert verdicts["kingdee-no-executor-test"] == "open"
+    assert verdicts["kingdee-no-executor-test"] == "resolved"
 
 
 def test_gap_backfill_required_when_cross_repo_already_fixed(tmp_path):
@@ -185,7 +185,8 @@ def test_open_gaps_appear_in_capability_list(claim_gate):
     text = claim_gate.render_capability_list(claims, mirror, load_record(),
                                              gaps_check())
     assert "当前不可用" in text
-    for capability in ("银联", "客户 WMS", "金蝶云星空"):
+    # 只断言仍未解除的缺口；金蝶执行器已 resolved，不应再出现在「当前不可用」。
+    for capability in ("银联", "客户 WMS"):
         assert capability in text
     # 已解除的支付接线不该出现在「不可用」段
     unavailable = text.split("## 三、当前不可用", 1)[1]
@@ -434,12 +435,15 @@ def test_doc_table_drift_is_red(tmp_path):
     doc = tmp_path / "onboarding.md"
     text = (REPO / "docs" / "connector-onboarding-supply-chain.md").read_text(
         encoding="utf-8")
-    doc.write_text(text.replace("| v1 → 现 v3 |", "| v1 → 现 v9 |"), encoding="utf-8")
-    violations = check_docs(doc, record=load_record())
+    record = load_record()
+    cur = record["packs"]["supply-chain/connector-pack"]["market_version"]
+    doc.write_text(text.replace(f"| v1 → 现 v{cur} |", "| v1 → 现 v1 |"),
+                   encoding="utf-8")
+    violations = check_docs(doc, record=record)
     drift = [v for v in violations if v["code"] == "DOC_MARKET_VERSION_DRIFT"]
     assert drift
-    assert drift[0]["detail"]["doc_version"] == 9
-    assert drift[0]["detail"]["record_version"] == 3
+    assert drift[0]["detail"]["doc_version"] == 1
+    assert drift[0]["detail"]["record_version"] == cur
 
 
 # ---------------------------------------------------------------- 4.6 不可宣称清单
