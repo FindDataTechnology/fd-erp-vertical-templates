@@ -23,6 +23,14 @@ from .errors import TemplateError
 
 #: 默认运行时地址的环境变量名（部署面配置，非凭证）。
 DEFAULT_BASE_URL_ENV = "ERP_CONNECTOR_BASE_URL"
+#: 运行时鉴权令牌的环境变量名（部署面配置）。TENANCY=oidc 的部署里，admin token
+#: 只开 `/api/*` 管理面；`/v1/actions/*` 归租户面，必须带租户会话或 PAT。模板层
+#: 是服务身份，故走 **service PAT**（`oct_`，管理面铸发的服务令牌），并配
+#: `ERP_CONNECTOR_ACTOR_SUB` 指定它代哪位已登记身份行使（service OBO）。
+TOKEN_ENV = "ERP_CONNECTOR_TOKEN"
+ACTOR_ENV = "ERP_CONNECTOR_ACTOR_SUB"
+#: service OBO 的身份头（与运行时 `actorHeaderName` 一字不差）。
+ACTOR_HEADER = "x-oo-connector-actor-sub"
 #: 默认超时（秒）。商家后台普遍慢，但超过这个数说明链路有问题。
 DEFAULT_TIMEOUT = 15.0
 
@@ -67,11 +75,24 @@ class RuntimeClient:
 
     def __init__(self, base_url: str | None = None, *, timeout: float = DEFAULT_TIMEOUT,
                  transport: Transport | None = None,
-                 base_url_env: str = DEFAULT_BASE_URL_ENV):
+                 base_url_env: str = DEFAULT_BASE_URL_ENV,
+                 token: str | None = None,
+                 actor_sub: str | None = None):
         self._base_url = (base_url or os.environ.get(base_url_env, "")).rstrip("/")
         self._timeout = timeout
         self._transport = transport
         self._base_url_env = base_url_env
+        self._token = (token or os.environ.get(TOKEN_ENV, "")).strip()
+        self._actor_sub = (actor_sub or os.environ.get(ACTOR_ENV, "")).strip()
+
+    def _auth_headers(self) -> dict[str, str]:
+        """鉴权头：只在配置了令牌时带；未配置保持原样（单测/演示逐字节不变）。"""
+        if not self._token:
+            return {}
+        headers = {"Authorization": f"Bearer {self._token}"}
+        if self._actor_sub:
+            headers[ACTOR_HEADER] = self._actor_sub
+        return headers
 
     # ---- 目标 ----
 
@@ -98,7 +119,7 @@ class RuntimeClient:
         url = self._url(ref)
         body = dict(payload or {})
         body.setdefault("connection", ref.connection)
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", **self._auth_headers()}
         try:
             status, payload_out = self._send("POST", url, headers, body)
         except TemplateError:

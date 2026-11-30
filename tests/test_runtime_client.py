@@ -56,6 +56,29 @@ def test_call_posts_action_path_with_connection_alias():
     assert out["records"] == [{"id": "o1", "amount": "10"}]
 
 
+def test_tenant_pat_and_actor_headers_only_when_configured():
+    """TENANCY=oidc 的运行时只认租户会话/PAT：模板层用 service PAT + OBO 身份头。
+
+    未配置时逐字节保持原样（既有部署与单测不受影响），配置后才发两个头。
+    """
+    plain, plain_calls = _client()
+    plain.call(ActionRef("shopify_admin", "list_orders", "default"))
+    assert "Authorization" not in plain_calls[0]["headers"]
+    assert "x-oo-connector-actor-sub" not in plain_calls[0]["headers"]
+
+    calls = []
+
+    def transport(method, url, headers, body_in):
+        calls.append(headers)
+        return 200, {"records": []}
+
+    client = RuntimeClient("http://runtime.test", transport=transport,
+                           token="oct_test", actor_sub="pih8r05mwh8w")
+    client.call(ActionRef("shopify_admin", "list_orders", "default"))
+    assert calls[0]["Authorization"] == "Bearer oct_test"
+    assert calls[0]["x-oo-connector-actor-sub"] == "pih8r05mwh8w"
+
+
 def test_401_is_auth_failed_not_not_wired():
     client, _ = _client(status=401, body={"message": "token revoked"})
     with pytest.raises(TemplateError) as ei:
