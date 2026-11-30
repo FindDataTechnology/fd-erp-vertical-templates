@@ -25,17 +25,19 @@
    "id": "wms-no-provider",
    "capability": "客户 WMS（库存快照只读，角色绑定 wms）",
    "responsible_repo": "open-connector-mt",
-   "blocking": "目录无任何可映射到角色 wms 的 provider，角色候选集为空 → 安装该角色绑定被阻断（bindings.py）",
-   "status": "open",
-   "fix": "品牌由锚点客户确定后按 open-connector-mt 流程新增 provider 与角色映射；骨架契约见 open-connector-mt/docs/（WMS 角色）",
+   "blocking": "已解除：目录新增开源 WMS provider `openboxes`（`list_locations` / `list_stock_on_hand`，只读），角色 `wms` 的候选集不再为空（connector-status 由角色词表的实现点名表派生）。",
+   "status": "resolved",
+   "fix": "已解除。客户仍可继续在自己的连接器里选别家 WMS；`openboxes` 是目录里第一个可点选的实名实现。live 验收仍需真实实例（记 connector-live-acceptance.json）。",
    "detect": {
     "kind": "role_candidates",
     "role": "wms"
    },
    "evidence": [
-    "connector-status.json#role_bindings[wms].candidates = []",
-    "templates/supply-chain/connector-pack/pack.json#connector_bindings wms-snapshot"
-   ]
+    "open-connector-mt/src/providers/openboxes/{definition,actions,runtime,executors}.ts",
+    "open-connector-mt/src/providers/openboxes/executors.test.ts",
+    "connector-status.json#role_bindings[wms].candidates = [openboxes]"
+   ],
+   "resolved_at": "2026-11-30"
   },
   {
    "id": "payments-not-wired",

@@ -38,7 +38,7 @@
    "surface": "库存快照只读（日终账实对账）+ 出入库事件回传",
    "direction": "read-only",
    "credential": "BYOK：ERP_BYOK_WMS_*",
-   "note": "编排层零写 WMS；台账单向同步（中台→WMS 由客户既有链路承担）。客户在连接器卡片选定自己实际在用的 WMS（角色绑定：包声明 wms，客户选系统）；选定前按「待选系统」如实标注，不冒充已接通。",
+   "note": "编排层零写 WMS；台账单向同步（中台→WMS 由客户既有链路承担）。客户在连接器卡片选定自己实际在用的 WMS（角色绑定：包声明 wms，客户选系统）；选定前按「待选系统」如实标注，不冒充已接通。目录内已有开源可自托管实现 OpenBoxes 可作其一。",
    "provider": "wms",
    "providerRole": true,
    "allowOperations": [

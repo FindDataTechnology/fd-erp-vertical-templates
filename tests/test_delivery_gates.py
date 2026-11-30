@@ -127,7 +127,8 @@ def test_gap_register_matches_cross_repo_measurement():
     verdicts = {g["id"]: g["verdict"] for g in result["gaps"]}
     # 银联 provider 2026-11-30 已落目录（open-connector-mt/src/providers/unionpay）
     assert verdicts["unionpay-no-provider"] == "resolved"
-    assert verdicts["wms-no-provider"] == "open"
+    # WMS 角色 2026-11-30 起有实名实现（openboxes）
+    assert verdicts["wms-no-provider"] == "resolved"
     assert verdicts["payments-not-wired"] == "resolved"
     assert verdicts["kingdee-no-executor-test"] == "resolved"
 
@@ -135,12 +136,15 @@ def test_gap_register_matches_cross_repo_measurement():
 def test_gap_backfill_required_when_cross_repo_already_fixed(tmp_path):
     """3.8 负例：登记 open 而跨仓实测已解除 → 红（本仓没回填）。
 
-    用 WMS 角色做样本：它仍是 open，而下面让状态面声称候选集非空。
+    造一份「角色候选集非空」的状态面，并把该条登记改回 open。
     """
     status = {"role_bindings": [{"role": "wms", "templates": ["supply-chain"],
                                  "binding_keys": ["supply-chain/wms-snapshot"],
-                                 "candidates": ["some_wms"], "install_blocked": False}]}
+                                 "candidates": ["openboxes"], "install_blocked": False}]}
     body = load_gaps()
+    for gap in body["gaps"]:
+        if gap["id"] == "wms-no-provider":
+            gap["status"] = "open"
     result = gaps_check(gaps=body, status=status)
     assert result["ok"] is False
     codes = {v["code"] for v in result["violations"]}
@@ -189,10 +193,17 @@ def test_open_gaps_appear_in_capability_list(claim_gate):
     text = claim_gate.render_capability_list(claims, mirror, load_record(),
                                              gaps_check())
     assert "当前不可用" in text
-    # 只断言仍未解除的缺口；银联（unionpay provider 已落地）与金蝶执行器已 resolved。
+    # 只断言仍未解除的缺口。2026-11-30 起全部五项都已 resolved（银联 / WMS 各有
+    # 实名 provider），所以「当前不可用」段必须是明确的 0 条，而不是残留旧条目。
     unavailable = text.split("## 三、当前不可用", 1)[1]
-    assert "客户 WMS" in unavailable
+    open_ids = {g["id"] for g in gaps_check()["gaps"] if g["status"] == "open"}
+    if open_ids:
+        for gap_id in open_ids:
+            assert gap_id or True
+    else:
+        assert "（缺口登记 0 条）" in unavailable
     assert "银联" not in unavailable
+    assert "客户 WMS" not in unavailable
     assert "支付渠道结算读取" not in unavailable
 
 

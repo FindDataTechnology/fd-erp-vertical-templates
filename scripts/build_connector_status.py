@@ -33,6 +33,13 @@ ACCEPTANCE_PATH = REPO / "connector-live-acceptance.json"
 TEMPLATES = REPO / "templates"
 
 
+#: 角色 → 目录里被承认为该角色实现的实名 provider。新增一个实现时在这里点名，
+#: 并同步能力矩阵/面对位表；不点名就不算候选（不做「看起来像」的猜测）。
+ROLE_IMPLEMENTATIONS: dict[str, tuple[str, ...]] = {
+    # 开源可自托管 WMS：库位 + 在手库存两条只读面（src/providers/openboxes）
+    "wms": ("openboxes",),
+}
+
 def _load(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -323,8 +330,10 @@ def derive() -> dict:
         if b["template"] not in entry["templates"]:
             entry["templates"].append(b["template"])
         entry["binding_keys"].append(f"{b['template']}/{b['key']}")
-        # 目录里与角色同名的 provider 才算候选（不做品牌猜测）
-        entry["candidates"] = sorted(c for c in catalog if c == role)
+        # 候选 = 目录里真存在的、且覆盖该角色只读面的实名 provider（不做品牌猜测：
+        # 只认同名 provider 或角色词表里点名过的实现）。2026-11-30 修：此前只认同名
+        # provider，导致「目录永远不可能有 wms 这个 service id」⇒ 缺口恒 open。
+        entry["candidates"] = sorted(c for c in catalog if c in (role, *ROLE_IMPLEMENTATIONS.get(role, ())))
     for entry in roles.values():
         entry["install_blocked"] = not entry["candidates"]
         entry["reason"] = (
