@@ -119,7 +119,9 @@ class ChannelPaidReader:
         out = []
         for r in rows:
             payload = r.get("raw") or r
-            status = str(r.get("status") or payload.get("financial_status") or "")
+            # Shopify 给的是 `PAID`（大写枚举）；大小写不能拿来判付款事实。
+            status = str(r.get("status") or payload.get("financial_status")
+                         or payload.get("displayFinancialStatus") or "").lower()
             if status != "paid":
                 continue
             order_id = str(r.get("id") or payload.get("id") or "")

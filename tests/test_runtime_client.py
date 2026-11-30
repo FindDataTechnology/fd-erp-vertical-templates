@@ -142,6 +142,20 @@ def test_probe_returns_action_set_or_empty():
 # ---- 归一化 ----
 
 
+def test_normalize_reads_provider_camel_case_aliases():
+    """provider 自己的字段名（Shopify 订单 totalAmount/displayFinancialStatus…）
+    必须被认出来，否则真金额读成 0、真状态读成 posted。"""
+    row = normalize_record(
+        {"id": "gid://shopify/Order/1", "totalAmount": "2629.95",
+         "totalCurrencyCode": "USD", "displayFinancialStatus": "PAID",
+         "createdAt": "2026-11-24T14:43:40Z"},
+        store="s", domain="shopify:orders", source_ref="shopify:s:order")
+    assert row["amount"] == "2629.95"
+    assert row["currency"] == "USD"
+    assert row["status"] == "PAID"
+    assert row["occurred_at"] == "2026-11-24T14:43:40Z"
+
+
 def test_normalize_requires_stable_id():
     with pytest.raises(TemplateError) as ei:
         normalize_record({"amount": "1"}, store="s", domain="d",

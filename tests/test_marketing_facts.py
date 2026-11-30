@@ -42,6 +42,20 @@ def test_channel_filters_paid_only():
     assert events[0]["payload"]["amount"] == "250"
 
 
+def test_channel_accepts_shopify_uppercase_paid():
+    """真实 Shopify 记录给 `PAID`（大写）；按小写比较是唯一能同时吃两种形态的口径。"""
+    class _Upper:
+        def read_orders(self, since=None):
+            return [{"id": "gid://shopify/Order/1", "status": "PAID",
+                     "amount": "2629.95", "currency": "USD",
+                     "occurred_at": "2026-11-24T14:43:40Z"}]
+
+    events = mf.ChannelPaidReader("s", reader=_Upper()).events(
+        mf.ChannelPaidReader("s", reader=_Upper()).paid())
+    assert len(events) == 1
+    assert events[0]["payload"]["amount"] == "2629.95"
+
+
 class _Kernel:
     def __init__(self):
         self.calls = []

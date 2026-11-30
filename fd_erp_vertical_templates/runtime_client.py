@@ -343,6 +343,15 @@ def _merge_page_data(pages: list[dict[str, Any]]) -> dict[str, Any]:
     return merged
 
 
+def _first(record: dict[str, Any], *keys: str) -> Any:
+    """按顺序取第一个非空值（provider 字段名各有别名）。"""
+    for key in keys:
+        value = record.get(key)
+        if value not in (None, ""):
+            return value
+    return None
+
+
 def normalize_record(record: dict[str, Any], *, store: str, domain: str,
                      source_ref: str, default_currency: str = "CNY",
                      extra_raw: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -367,13 +376,17 @@ def normalize_record(record: dict[str, Any], *, store: str, domain: str,
         if record.get(key) is not None:
             raw[key] = record[key]
     raw.update(extra_raw or {})
+    # 字段别名是各 provider 自己的驼峰名（Shopify 订单 totalAmount/totalCurrencyCode/
+    # displayFinancialStatus、payout issuedAt 等）。不认它们就会把真金额读成 0、
+    # 把状态读成 posted——「跑通但数字全错」比报错更贵（2026-11-30 真机撞到）。
     return {
         "stable_id": stable_id(store, domain, raw_id),
-        "amount": str(record.get("amount") or record.get("total") or "0"),
-        "currency": str(record.get("currency") or default_currency),
-        "status": str(record.get("status") or "posted"),
-        "occurred_at": record.get("occurred_at") or record.get("date")
-        or record.get("created_at"),
+        "amount": str(_first(record, "amount", "total", "totalAmount") or "0"),
+        "currency": str(_first(record, "currency", "currencyCode",
+                               "totalCurrencyCode") or default_currency),
+        "status": str(_first(record, "status", "displayFinancialStatus") or "posted"),
+        "occurred_at": _first(record, "occurred_at", "date", "created_at",
+                              "createdAt", "issuedAt"),
         "source_ref": f"{source_ref}:{raw_id}",
         "raw": raw,
     }
