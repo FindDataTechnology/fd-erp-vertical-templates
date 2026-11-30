@@ -94,13 +94,17 @@ def refresh_facts_fixture() -> int:
     """
     catalog = {p.stem for p in (CONNECTOR_REPO / "catalog" / "apps").glob("*.json")}
     facts: dict[str, dict] = {}
-    for b in bindings():
-        provider = b.get("provider")
-        if not provider or str(provider) in facts:
+    # 绑定 provider + 角色词表点名的实名实现：后者不是任何绑定的 `provider`，但角色
+    # 候选集要靠它，缺了就会在 CI 侧把「目录有实现」派生成「没有」。
+    providers = [str(b.get("provider")) for b in bindings() if b.get("provider")]
+    for impls in ROLE_IMPLEMENTATIONS.values():
+        providers.extend(impls)
+    for provider in providers:
+        if provider in facts:
             continue
-        facts[str(provider)] = {
-            "catalog": str(provider) in catalog,
-            "executor_tests": executor_test_count(str(provider)) if str(provider) in catalog else 0,
+        facts[provider] = {
+            "catalog": provider in catalog,
+            "executor_tests": executor_test_count(provider) if provider in catalog else 0,
         }
     body = {
         "_comment": (
