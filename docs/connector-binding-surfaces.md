@@ -36,6 +36,12 @@
 > 2026-11-10 起本表的承担动作必须与能力矩阵同步：`list_payouts` 未在目录落地前，
 > 矩阵 `shopify.settlements` 保持 `unmapped`（可接未接），不得对外说「已支持收款对账」。
 
+## 角色候选（role 绑定）
+
+| 角色 | 目录里的实名实现 | 承载动作 | 说明 |
+| --- | --- | --- | --- |
+| `wms` | `openboxes` | `list_locations`, `list_stock_on_hand` | 开源可自托管 WMS；客户仍可选自己的 WMS。候选由 `scripts/build_connector_status.py` 的 `ROLE_IMPLEMENTATIONS` 点名 + 目录实测相交得出（2026-11-30） |
+
 ## 已知缺口（如实记录，不写进声明）
 
 | 面 | 谁需要 | 目录现状 | 处置 |
