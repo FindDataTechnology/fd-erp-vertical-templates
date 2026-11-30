@@ -117,8 +117,11 @@ class RuntimeClient:
         完整查询串（错误是最容易漏凭据的地方）。
         """
         url = self._url(ref)
-        body = dict(payload or {})
-        body.setdefault("connection", ref.connection)
+        # 运行时封套：动作入参在 `input` 里，连接别名是顶层 `connectionName`
+        # （`src/server/connect-server.ts#createRuntimeActionRun`：`body.input ?? {}`
+        # + `readConnectionName(body)`）。此前把入参平铺在顶层，运行时读到的是
+        # **空入参**——每一步都「成功」但 SQL/GraphQL 变量全缺，2026-11-30 真机撞到。
+        body = {"connectionName": ref.connection, "input": dict(payload or {})}
         headers = {"Content-Type": "application/json", **self._auth_headers()}
         try:
             status, payload_out = self._send("POST", url, headers, body)

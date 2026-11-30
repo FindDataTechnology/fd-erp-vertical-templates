@@ -51,8 +51,11 @@ def test_call_posts_action_path_with_connection_alias():
                       {"since": "2026-11-01"})
     assert calls[0]["method"] == "POST"
     assert calls[0]["url"].endswith("/v1/actions/shopify_admin.list_orders")
-    assert calls[0]["body"]["connection"] == "conn-a"
-    assert calls[0]["body"]["since"] == "2026-11-01"
+    # 运行时封套：入参在 input 里，连接别名是顶层 connectionName
+    # （平铺会被运行时当成空入参——2026-11-30 真机撞到）。
+    assert calls[0]["body"]["connectionName"] == "conn-a"
+    assert calls[0]["body"]["input"] == {"since": "2026-11-01"}
+    assert "connection" not in calls[0]["body"]
     assert out["records"] == [{"id": "o1", "amount": "10"}]
 
 
