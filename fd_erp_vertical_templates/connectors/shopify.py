@@ -87,7 +87,9 @@ class ShopifyStoreReader:
     # ---- 三流 ----
 
     def read_orders(self, since: str | None = None) -> list[dict[str, Any]]:
-        payload = {"since": since} if since else {}
+        # provider 的入参是 GraphQL 搜索串（`query`），不是 `since`：塞 schema 里
+        # 没有的键会被运行时 400 拒掉。时间窗按 Shopify 官方语法写成搜索表达式。
+        payload = {"query": f"updated_at:>='{since}'"} if since else {}
         try:
             out = self._call("list_orders", payload, paginate=True)
         except TemplateError as exc:
@@ -104,7 +106,7 @@ class ShopifyStoreReader:
         - 商户未启用 Shopify Payments → `NOT_WIRED`，属该店不适用。
         两者都不许返回空列表冒充「核对过、零差异」。
         """
-        payload = {"since": since} if since else {}
+        payload = {"query": f"issued_at:>='{since}'"} if since else {}
         out = self._call("list_payouts", payload, paginate=True)
         data = out.get("data") or {}
         if isinstance(data, dict) and data.get("payoutsAccountAvailable") is False:

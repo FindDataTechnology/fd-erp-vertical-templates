@@ -35,7 +35,8 @@ def test_shopify_action_input_matches_provider_schema():
     reader = shopify.ShopifyStoreReader(
         "s", "x.example", client=RuntimeClient("http://runtime.test", transport=transport))
     reader.read_orders(since="2026-11-01")
-    assert set(sent[0]) == {"since", "first", "connection"}, sent[0]
+    assert set(sent[0]) == {"query", "first", "connection"}, sent[0]
+    assert sent[0]["query"] == "updated_at:>='2026-11-01'"
     assert "shop" not in sent[0] and "api_version" not in sent[0]
 
 
