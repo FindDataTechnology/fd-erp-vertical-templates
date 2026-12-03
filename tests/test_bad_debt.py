@@ -30,12 +30,26 @@ class _StubKernel:
     def query_balance(self, account_code=None, tenant_id=None):
         if account_code == "1231":
             # compute_balance 口径：贷方余额记负数
-            return {"data": [{"account_code": "1231", "balance": f"-{self.allowance}"}]}
-        return {"data": []}
+            return {"data": [{"account_code": "1231", "balance": f"-{self.allowance}"}],
+                    "total": 1,
+                    "offset": 0,
+                    "limit": 1,
+                    "truncated": False}
+        return {"data": [],
+                "total": 0,
+                "offset": 0,
+                "limit": 0,
+                "truncated": False}
 
     def list_proposals(self, status=None, tenant_id=None, offset=0, limit=100):
         return {"proposals": [{"stable_id": r["stable_id"], "status": self.proposal_status}
-                              for r in self.submitted]}
+                              for r in self.submitted],
+                "data": [{"stable_id": r["stable_id"], "status": self.proposal_status}
+                              for r in self.submitted],
+                "total": len(self.submitted),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(self.submitted)}
 
     def submit_proposal(self, stable_id, lines, source_ref=None, kind="journal",
                         lane_title=None, submitted_by="agent", booked_on=None):

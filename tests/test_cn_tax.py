@@ -33,7 +33,12 @@ class _StubKernel:
 
     def query_entries(self, offset=0, limit=100, **_kw):
         return {"entries": self.entries[offset:offset + limit],
-                "rows_returned": len(self.entries)}
+                "rows_returned": len(self.entries),
+                "data": self.entries[offset:offset + limit],
+                "total": len(self.entries),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(self.entries)}
 
     def submit_proposal(self, stable_id, lines, **kw):
         prop = {"proposal_id": len(self.submitted) + 1, "stable_id": stable_id,

@@ -28,7 +28,12 @@ class StubKernel:
             rows = [r for r in rows if r["customer_id"] == customer_id]
         if not include_expired:
             rows = [r for r in rows if r.get("status") != "expired"]
-        return {"ok": True, "rows_returned": len(rows), "reservations": rows}
+        return {"ok": True, "rows_returned": len(rows), "reservations": rows,
+                "data": rows,
+                "total": len(rows),
+                "offset": 0,
+                "limit": len(rows),
+                "truncated": False}
 
 
 def _row(stable, status, *, source_ref="order:SO-1", legacy=False, age_seconds=None):

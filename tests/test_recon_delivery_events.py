@@ -33,7 +33,9 @@ class _StubKernel:
         self.calls.append({"event_type": event_type, "limit": limit,
                            "after": after_event_id})
         rows = [r for r in self._rows if r["id"] > after_event_id][:2]
-        return {"events": rows, "declared_total": len(self._rows)}
+        return {"events": rows, "declared_total": len(self._rows),
+                "data": rows,
+                "completeness": {"returned": len(rows)}}
 
 
 def _archive(tmp_path, records) -> Path:

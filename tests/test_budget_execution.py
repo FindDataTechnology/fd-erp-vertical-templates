@@ -38,7 +38,12 @@ class _StubKernel:
             rows = [e for e in rows
                     if all((e.get("dimensions") or {}).get(k) == v
                            for k, v in dimensions.items())]
-        return {"entries": rows[offset:offset + limit]}
+        return {"entries": rows[offset:offset + limit],
+                "data": rows[offset:offset + limit],
+                "total": len(rows),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(rows)}
 
 
 def _book(tmp_path, *, dimension="department", period="monthly",

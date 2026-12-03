@@ -39,7 +39,8 @@ class _StubKernel:
         # **按内核真实形状**返回 `items` + `completeness`（不是方便自己的 `events`）：
         # 替身与生产形状不一致时，测试全绿而线上一条事件也读不到——本轮实测栽过这一次。
         return {"items": rows[:limit],
-                "completeness": {"declared_total": len(rows)}}
+                "completeness": {"declared_total": len(rows)},
+                "data": rows[:limit]}
 
 
 def _ev(eid, kind, qty, *, cost=None, lot=None, when=DAY, sku="P-1", status="accepted"):

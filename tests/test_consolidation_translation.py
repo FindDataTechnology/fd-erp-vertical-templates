@@ -31,7 +31,12 @@ class _StubKernel:
         self.submitted: list[dict] = []
 
     def query_entries(self, offset=0, limit=100, **_kw):
-        return {"entries": self._entries[offset:offset + limit]}
+        return {"entries": self._entries[offset:offset + limit],
+                "data": self._entries[offset:offset + limit],
+                "total": len(self._entries),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(self._entries)}
 
     def submit_proposal(self, stable_id, lines, source_ref=None, kind="journal",
                         lane_title=None, submitted_by="agent", booked_on=None):

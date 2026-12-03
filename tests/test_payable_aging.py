@@ -31,7 +31,12 @@ class _StubKernel:
                       dimensions=None, offset=0, limit=100, **_kw):
         rows = [e for e in self._entries
                 if account_code is None or e["account_code"] == account_code]
-        return {"entries": rows[offset:offset + limit]}
+        return {"entries": rows[offset:offset + limit],
+                "data": rows[offset:offset + limit],
+                "total": len(rows),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(rows)}
 
 
 def _e(direction, amount, posted_at, supplier=None, account="2000"):

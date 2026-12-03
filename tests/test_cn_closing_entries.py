@@ -34,7 +34,12 @@ class _StubKernel:
 
     def query_entries(self, offset=0, limit=200, **_kw):
         return {"entries": self.rows[offset:offset + limit],
-                "rows_returned": len(self.rows)}
+                "rows_returned": len(self.rows),
+                "data": self.rows[offset:offset + limit],
+                "total": len(self.rows),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(self.rows)}
 
     def submit_proposal(self, stable_id, lines, **kw):
         """预缴只出待确认提案；这里记录形状即可（本用例只看金额与基数）。"""

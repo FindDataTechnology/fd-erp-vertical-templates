@@ -34,12 +34,22 @@ class _StubKernel:
 
     def query_entries(self, account_code=None, txn_id=None, tenant_id=None,
                       dimensions=None, offset=0, limit=100, **_kw):
-        return {"entries": self.entries[offset:offset + limit]}
+        return {"entries": self.entries[offset:offset + limit],
+                "data": self.entries[offset:offset + limit],
+                "total": len(self.entries),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(self.entries)}
 
     def list_proposals(self, status=None, **_kw):
         rows = [p for p in self.proposals
                 if status is None or p.get("status") == status]
-        return {"proposals": rows}
+        return {"proposals": rows,
+                "data": rows,
+                "total": len(rows),
+                "offset": 0,
+                "limit": len(rows),
+                "truncated": False}
 
     def submit_proposal(self, stable_id, lines, **kw):
         existing = next((p for p in self.proposals if p["stable_id"] == stable_id), None)

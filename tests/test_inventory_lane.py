@@ -86,12 +86,16 @@ class _StubKernel:
         key = (object_key, dim.get("warehouse"), dim.get("lot"))
         new = self.balances.get(key, Decimal("0")) + Decimal(str(quantity_delta))
         self.balances[key] = new
-        return {"quantity": str(new), "unit": unit, "dimension": dim}
+        return {"quantity": str(new), "unit": unit, "dimension": dim,
+                "data": {"quantity": str(new), "unit": unit, "dimension": dim},
+                "completeness": {"returned": 1}}
 
     def query_object_balance(self, object_type, object_key, dimension=None):
         dim = dimension or {}
         key = (object_key, dim.get("warehouse"), dim.get("lot"))
-        return {"quantity": str(self.balances.get(key, Decimal("0")))}
+        return {"quantity": str(self.balances.get(key, Decimal("0"))),
+                "data": {"quantity": str(self.balances.get(key, Decimal("0")))},
+                "completeness": {"returned": 1}}
 
     def post_event(self, event_id):
         if self.rule_missing:

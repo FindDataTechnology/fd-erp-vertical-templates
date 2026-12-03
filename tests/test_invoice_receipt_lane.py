@@ -35,7 +35,8 @@ class _StubKernel:
                 if (event_type is None or r["event_type"] == event_type)
                 and r["id"] > after_event_id]
         return {"items": rows[:limit],
-                "completeness": {"declared_total": len(rows)}}
+                "completeness": {"declared_total": len(rows)},
+                "data": rows[:limit]}
 
 
 def _req(ref, status="accepted", customer=CUST, order="SO-1"):

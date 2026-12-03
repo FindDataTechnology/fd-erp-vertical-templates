@@ -29,7 +29,12 @@ class _StubKernel:
 
     def query_entries(self, offset=0, limit=100, **_kw):
         return {"entries": self._entries[offset:offset + limit],
-                "rows_returned": len(self._entries)}
+                "rows_returned": len(self._entries),
+                "data": self._entries[offset:offset + limit],
+                "total": len(self._entries),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(self._entries)}
 
 
 def _e(code, direction, amount, period, line_no=1, txn=None):

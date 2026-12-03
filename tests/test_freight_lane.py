@@ -55,7 +55,12 @@ class _StubKernel:
         cap = self._page_cap or limit
         window = self.fees[offset:offset + min(limit, cap)]
         if self._shape == "fees":  # 旧形态：不带完整性声明
-            return {"fees": window, "rows_returned": len(self.fees)}
+            return {"fees": window, "rows_returned": len(self.fees),
+                    "data": window,
+                    "total": len(self.fees),
+                    "offset": offset,
+                    "limit": cap,
+                    "truncated": offset + len(window) < len(self.fees)}
         return {"data": window, "total": len(self.fees), "offset": offset,
                 "limit": cap, "truncated": offset + len(window) < len(self.fees)}
 
@@ -78,7 +83,9 @@ class _StubKernel:
     def list_proposals(self, status=None, tenant_id=None, offset=0, limit=100):
         rows = [r for r in self.proposals.values()
                 if status is None or r["status"] == status]
-        return {"data": rows[offset:offset + limit], "total": len(rows)}
+        return {"data": rows[offset:offset + limit], "total": len(rows),
+                "offset": offset, "limit": limit,
+                "truncated": offset + limit < len(rows)}
 
 
 @pytest.fixture()

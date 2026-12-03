@@ -27,7 +27,12 @@ PERIOD = "2026-11"
 
 class _StubKernel:
     def query_entries(self, offset=0, limit=100, **_kw):
-        return {"entries": [], "rows_returned": 0}
+        return {"entries": [], "rows_returned": 0,
+                "data": [],
+                "total": 0,
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < 0}
 
 
 def _fx(tmp_path) -> FxRevaluation:

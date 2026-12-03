@@ -26,7 +26,12 @@ class _StubKernel:
         self.pending = list(pending or [])
 
     def list_proposals(self, status=None, tenant_id=None, offset=0, limit=100):
-        return {"proposals": list(self.pending)}
+        return {"proposals": list(self.pending),
+                "data": list(self.pending),
+                "total": len(self.pending),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(self.pending)}
 
 
 class _StubCost:

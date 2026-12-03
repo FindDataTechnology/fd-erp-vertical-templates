@@ -39,7 +39,12 @@ class _StubKernel:
 
     def query_entries(self, offset=0, limit=200, **_kw):
         return {"entries": self.rows[offset:offset + limit],
-                "rows_returned": len(self.rows)}
+                "rows_returned": len(self.rows),
+                "data": self.rows[offset:offset + limit],
+                "total": len(self.rows),
+                "offset": offset,
+                "limit": limit,
+                "truncated": offset + limit < len(self.rows)}
 
     def query_balance(self, account_code, **_kw):
         total = 0
@@ -48,7 +53,12 @@ class _StubKernel:
                 continue
             amount = float(row.get("amount_base") or row.get("amount") or 0)
             total += amount if row.get("direction") == "debit" else -amount
-        return {"balance": str(-total)}
+        return {"balance": str(-total),
+                "data": [{"balance": str(-total)}],
+                "total": 1,
+                "offset": 0,
+                "limit": 1,
+                "truncated": False}
 
     def submit_proposal(self, stable_id, lines, **kw):
         rec = {"stable_id": stable_id, "lines": lines, **kw}
