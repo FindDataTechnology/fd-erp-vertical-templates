@@ -229,15 +229,16 @@ PRESET_PATH = REPO / "templates" / "supply-chain" / "report-preset" / "preset.js
 def test_threshold_alerts_and_disposal_lane(tmp_path):
     preset = load_report_preset(PRESET_PATH)
     ev = ThresholdEvaluator("tpl-supply", tmp_path / "disposal")
-    # 毛利异常（< 5%）+ 逾期应收（> 0）触发；库存积压未提供值如实不评估
+    # 毛利异常（< 5% 比率口径 0.05）+ 逾期应收（> 0）触发；库存积压未提供值如实不评估
     alerts = ev.evaluate_thresholds(preset, {
-        "gross_margin": "3.2",
+        "gross_margin": "0.032",
         "overdue_receivable": "5800.00",
         "inventory_stagnation": None,
     })
     triggered = {a["metric"]: a for a in alerts if a.get("triggered")}
     assert set(triggered) == {"gross_margin", "overdue_receivable"}
     assert triggered["gross_margin"]["severity"] == "high"
+    assert triggered["gross_margin"]["assignee_hint"] == "reconciler"
     stalled = next(a for a in alerts if a["metric"] == "inventory_stagnation")
     assert stalled.get("not_evaluated") is True
     # 处置任务经确认车道派单：pending → confirm 生效 / reject 留痕
@@ -248,10 +249,25 @@ def test_threshold_alerts_and_disposal_lane(tmp_path):
     with pytest.raises(TemplateError):
         ev.raise_disposal_task(stalled, title="未触发不可派单")  # 未触发拒绝派单
     ev.confirm_disposal_task(task["request_id"], decided_by="owner")
+    # 未显式传 assignee：必须按 preset 的 assignee_hint 派到 reconciler（旧实现为 operator）
     task2 = ev.raise_disposal_task(triggered["overdue_receivable"],
                                    title="逾期应收催收（锚点实例）")
+    assert task2["assignee"] == "reconciler"
+    assert task2["assignee_source"] == "preset"
     ev.reject_disposal_task(task2["request_id"], "证据不足", decided_by="owner")
     assert ev.pending_tasks() == []  # 一个确认派发、一个拒绝留痕
+
+
+def test_threshold_percent_is_ratio_and_assignee_fallback(tmp_path):
+    """百分比阈值统一按比率（"5%"→0.05、"3.2%"→0.032）；无 hint 回落 operator。"""
+    ev = ThresholdEvaluator("tpl-supply", tmp_path / "disposal")
+    assert str(ev._threshold_value("5%")) == "0.05"
+    assert str(ev._threshold_value("3.2%")) == "0.032"
+    assert str(ev._threshold_value("90")) == "90"
+    alert = {"metric": "x", "triggered": True, "value": "1", "threshold": "0"}
+    task = ev.raise_disposal_task(alert, title="无 hint 回落")
+    assert task["assignee"] == "operator"
+    assert task["assignee_source"] == "default"
 
 
 def test_handoff_lines_drive_planning_without_key_mismatch(tmp_path, supply_md):

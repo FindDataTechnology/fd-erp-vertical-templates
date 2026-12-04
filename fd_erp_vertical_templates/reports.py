@@ -128,6 +128,7 @@ class ThresholdEvaluator:
                     "value": str(v), "threshold": str(rule["threshold"]), "op": op,
                     "severity": str(rule.get("severity") or "medium"),
                     "disposal_task": str(rule["disposal_task"]),
+                    "assignee_hint": str(rule.get("assignee_hint") or ""),
                 })
         return alerts
 
@@ -135,13 +136,20 @@ class ThresholdEvaluator:
     def _threshold_value(threshold: Any) -> "Decimal":
         text = str(threshold).strip()
         if text.endswith("%"):
-            return Decimal(text[:-1])
+            # 百分比阈值统一按比率口径（"5%" → 0.05），与 preset 中毛利=比率一致。
+            return Decimal(text[:-1]) / Decimal(100)
         return Decimal(text)
 
     def raise_disposal_task(self, alert: dict[str, Any], *, title: str,
-                            assignee: str = "operator",
+                            assignee: str | None = None,
                             requested_by: str = "agent") -> dict[str, Any]:
         """处置任务生成（经确认车道派单）：pending → confirm/reject 留痕。"""
+        if assignee:
+            assignee_source = "caller"
+        elif alert.get("assignee_hint"):
+            assignee, assignee_source = str(alert["assignee_hint"]), "preset"
+        else:
+            assignee, assignee_source = "operator", "default"
         if assignee not in DISPATCH_ROLES:
             raise TemplateError("INVALID_ARGUMENT",
                                 f"派单席位须为 {DISPATCH_ROLES}",
@@ -154,6 +162,7 @@ class ThresholdEvaluator:
             "request_id": request_id, "tenant_id": self._tenant,
             "status": "pending", "requested_by": requested_by,
             "payload": {"title": str(title), "assignee": assignee,
+                        "assignee_source": assignee_source,
                         "metric": alert.get("metric"),
                         "value": alert.get("value"),
                         "threshold": alert.get("threshold"),
@@ -162,7 +171,8 @@ class ThresholdEvaluator:
             "note": "处置任务经确认车道派单：确认后生效，拒绝留痕",
         })
         return {"request_id": request_id, "status": "pending",
-                "metric": alert.get("metric"), "assignee": assignee}
+                "metric": alert.get("metric"), "assignee": assignee,
+                "assignee_source": assignee_source}
 
     def confirm_disposal_task(self, request_id: str, *,
                               decided_by: str = "owner") -> dict[str, Any]:
