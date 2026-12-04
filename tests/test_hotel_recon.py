@@ -208,3 +208,15 @@ def test_propose_correction_lines_rejects_invalid_amount(monkeypatch):
                 "kind": "amount_mismatch", "left_amount": amount,
                 "right_amount": "100"})
         assert ei.value.code == "INVALID_ARGUMENT", amount
+
+
+def test_propose_correction_lines_status_mismatch_has_no_amount(monkeypatch):
+    """等额/非等额状态差都不整额重记：酒店入口与跨境同口径。"""
+    audit = _audit([], [], monkeypatch=monkeypatch)
+    for left, right in (("100", "100"), ("100", "80")):
+        with pytest.raises(TemplateError) as ei:
+            audit.propose_correction_lines({
+                "kind": "status_mismatch", "left_amount": left,
+                "right_amount": right, "left_currency": "CNY",
+                "right_currency": "CNY"})
+        assert ei.value.code == "INVALID_ARGUMENT", (left, right)

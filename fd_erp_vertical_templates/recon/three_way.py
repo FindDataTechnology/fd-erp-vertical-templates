@@ -41,6 +41,31 @@ def _dec(value: Any) -> Decimal:
     return dec
 
 
+def _opt_amount(value: Any) -> str | None:
+    """可选金额落款：存在即校验有限性，不把 Infinity/NaN 原样写进差异。"""
+    return None if value is None else str(_dec(value))
+
+
+def _diff_amount(diff: dict[str, Any]) -> str | None:
+    """差异金额摘要。amount_mismatch 且双侧都有金额 → 取差额（核对更正是差额）；
+    其余取左优先、右兜底、raw 再兜底。金额必须有限，否则报 INVALID_ARGUMENT。
+    纯状态不符（金额一致）无金额可更正，走拍板升级 —— 跨境/餐饮/酒店共用。"""
+    if diff.get("kind") == "status_mismatch":
+        raise TemplateError(
+            "INVALID_ARGUMENT",
+            "状态不符差异金额一致，无更正分录可出（走拍板升级）",
+            detail={"diff_kind": "status_mismatch"})
+    if diff.get("kind") == "amount_mismatch" and diff.get("left_amount") \
+            and diff.get("right_amount"):
+        delta = abs(_dec(diff["left_amount"]) - _dec(diff["right_amount"]))
+        return str(delta)
+    for key in ("left_amount", "right_amount"):
+        if diff.get(key):
+            return str(_dec(diff[key]))
+    raw = diff.get("left_raw") or diff.get("right_raw") or {}
+    return str(_dec(raw["amount"])) if raw.get("amount") is not None else None
+
+
 def align_pair(left: list[dict[str, Any]], right: list[dict[str, Any]], *,
                left_side: str, right_side: str,
                amount_tolerance: str = "0") -> dict[str, Any]:
@@ -261,7 +286,7 @@ def align_status(left: list[dict[str, Any]], right: list[dict[str, Any]], *,
             diffs.append({
                 "kind": "missing_in_right", "left_ref": l.get("source_ref"),
                 "right_ref": None, "left_raw": l.get("raw"), "right_raw": None,
-                "left_amount": str(l.get("amount")), "right_amount": None,
+                "left_amount": _opt_amount(l.get("amount")), "right_amount": None,
                 "left_currency": str(l.get("currency")), "right_currency": None,
                 "explanation_hint":
                     f"{right_side} 侧未见对应记录；needs_explanation=logistics "
@@ -274,8 +299,8 @@ def align_status(left: list[dict[str, Any]], right: list[dict[str, Any]], *,
                 "kind": "status_mismatch", "left_ref": l.get("source_ref"),
                 "right_ref": hit.get("source_ref"), "left_raw": l.get("raw"),
                 "right_raw": hit.get("raw"),
-                "left_amount": str(l.get("amount")),
-                "right_amount": str(hit.get("amount")),
+                "left_amount": _opt_amount(l.get("amount")),
+                "right_amount": _opt_amount(hit.get("amount")),
                 "left_currency": str(l.get("currency")),
                 "right_currency": str(hit.get("currency")),
                 "explanation_hint":
@@ -291,7 +316,7 @@ def align_status(left: list[dict[str, Any]], right: list[dict[str, Any]], *,
                 "kind": "extra_in_right", "left_ref": None,
                 "right_ref": r.get("source_ref"), "left_raw": None,
                 "right_raw": r.get("raw"),
-                "left_amount": None, "right_amount": str(r.get("amount")),
+                "left_amount": None, "right_amount": _opt_amount(r.get("amount")),
                 "left_currency": None, "right_currency": str(r.get("currency")),
                 "explanation_hint": f"{left_side} 侧无对应记录（右侧多出）",
             })

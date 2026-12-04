@@ -12,7 +12,7 @@ from typing import Any
 from ..connectors.payments import PaymentChannelAdapter
 from ..connectors.pos import PosVendorAdapter
 from ..errors import TemplateError
-from .three_way import align_pair
+from .three_way import _diff_amount, align_pair
 
 
 class StoreDailyClose:
@@ -192,7 +192,7 @@ class StoreDailyClose:
     # ---- 差异 → 核对建议分录（与跨境同白名单科目纪律）----
 
     def propose_correction_lines(self, diff: dict[str, Any]) -> list[dict[str, Any]]:
-        from .crossborder import WRITEBACK_ALLOWED_ACCOUNTS, _diff_amount
+        from .crossborder import WRITEBACK_ALLOWED_ACCOUNTS
         amount = _diff_amount(diff)
         if not amount or Decimal(str(amount)) <= 0:
             raise TemplateError("INVALID_ARGUMENT",

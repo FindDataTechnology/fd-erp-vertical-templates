@@ -545,3 +545,23 @@ def test_alignment_rejects_non_finite_record_amount():
         align_pair([_rec("o1", "Infinity")], [_rec("p1", "100", side="R")],
                    left_side="orders", right_side="payments")
     assert ei.value.code == "INVALID_ARGUMENT"
+
+
+def test_restaurant_status_mismatch_has_no_amount_correction():
+    """等额/非等额状态差都不整额重记：餐饮入口与跨境同口径。"""
+    close = StoreDailyClose("st-1", pos_adapter=_FakePos(), channel_adapters={})
+    for left, right in (("100", "100"), ("100", "80")):
+        with pytest.raises(TemplateError) as ei:
+            close.propose_correction_lines({
+                "kind": "status_mismatch", "left_amount": left,
+                "right_amount": right, "left_currency": "CNY",
+                "right_currency": "CNY"})
+        assert ei.value.code == "INVALID_ARGUMENT", (left, right)
+
+
+def test_align_status_rejects_non_finite_amount():
+    """状态腿同样校验金额：Infinity 不原样进差异，报 INVALID_ARGUMENT。"""
+    left = [_rec("o1", "Infinity", status="shipped", raw={"order_id": "ORD-1"})]
+    with pytest.raises(TemplateError) as ei:
+        align_status(left, [], left_side="orders", right_side="inventory")
+    assert ei.value.code == "INVALID_ARGUMENT"

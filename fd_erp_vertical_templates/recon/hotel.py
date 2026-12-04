@@ -18,7 +18,7 @@ from typing import Any
 from ..connectors.hotel import BookingSourceAdapter, PmsRoomAdapter
 from ..connectors.payments import PaymentChannelAdapter
 from ..errors import TemplateError
-from .three_way import align_pair
+from .three_way import _diff_amount, align_pair
 
 #: 回写白名单科目（与跨境/餐饮同纪律：资金类分录禁写）。
 WRITEBACK_ALLOWED_ACCOUNTS = {"1100", "1300", "2100", "4000", "4010", "5000", "5100", "5200"}
@@ -324,7 +324,6 @@ class HotelNightAudit:
     # ---- 差异 → 核对建议分录 ----
 
     def propose_correction_lines(self, diff: dict[str, Any]) -> list[dict[str, Any]]:
-        from .crossborder import _diff_amount
         amount = _diff_amount(diff)
         if not amount or Decimal(str(amount)) <= 0:
             raise TemplateError("INVALID_ARGUMENT",
