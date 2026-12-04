@@ -156,9 +156,10 @@ class CostEngine:
         adjustments: list[dict[str, Any]] = []
         gaps: list[dict[str, Any]] = []
         last_cost: dict[str, Decimal] = {}
-        #: 已计价出库的单价索引（事件 id / source_ref / stable_id → 单价），
+        #: 已计价出库的单价索引（事件 id / source_ref / stable_id → {sku: 单价}），
         #: 售后退货入库按 `return_of` 指回原出库时继承该批实际单价。
-        issue_costs: dict[str, Decimal | None] = {}
+        #: 键下按 SKU 分开：同一运单号可能覆盖多个 SKU，不能跨 SKU 串成本。
+        issue_costs: dict[str, dict[str, Decimal | None]] = {}
         #: 调拨源仓出库的耗层结果，等同一 transfer_ref+行号的目的仓入库来继承。
         pending_transfer: dict[tuple[str, str], tuple[list[dict[str, Any]], str | None]] = {}
 
@@ -324,7 +325,7 @@ class CostEngine:
                                  str(ev.get("source_ref") or ""),
                                  str(ev.get("stable_id") or "")):
                     if link_key:
-                        issue_costs[link_key] = unit
+                        issue_costs.setdefault(link_key, {})[sku] = unit
             if gap:
                 gaps.append({"eventId": ev.get("id"), "sku": sku, "warehouse": wh,
                              "lot": lot, "reason": gap})
@@ -451,13 +452,14 @@ class CostEngine:
         return hit, "standard"
 
     def _return_cost(self, return_of: str, sku: str,
-                     issue_costs: dict[str, Decimal | None],
+                     issue_costs: dict[str, dict[str, Decimal | None]],
                      last_cost: dict[str, Decimal],
                      gaps: list[dict[str, Any]], ev: dict[str, Any]
                      ) -> tuple[Decimal | None, str]:
         """退货入库成本：优先继承 `return_of` 指回的原出库单价，退回该 SKU 最近已知成本。"""
-        if return_of in issue_costs and issue_costs[return_of] is not None:
-            return issue_costs[return_of], "actual"
+        unit = (issue_costs.get(return_of) or {}).get(sku)
+        if unit is not None:
+            return unit, "actual"
         hit = last_cost.get(sku)
         if hit is not None:
             return hit, "last-cost"
