@@ -192,6 +192,47 @@ def test_empty_ledger_reports_zeroes_instead_of_crashing():
     assert "error" not in out
 
 
+# ---- 5b) 预收结转抵扣后续发票（change: fix-aging-prepayment-carryforward）----
+
+def test_prepayment_carries_forward_to_a_later_invoice():
+    """预收在前、开票在后：多收的钱必须抵掉后续发票，不能同时挂应收与预收。"""
+    out = _report([
+        _e("credit", "150", "2026-11-01", "C-C"),
+        _e("debit", "100", "2026-11-10", "C-C"),
+    ])
+    row = _rows(out)["C-C"]
+    assert row["outstanding"] == "0.00"
+    assert row["creditBalance"] == "50.00"
+    assert out["totalOutstanding"] == "0.00"
+    assert out["totalCreditBalance"] == "50.00"
+    assert out["consistent"] is True
+
+
+def test_prepayment_spans_several_later_invoices():
+    out = _report([
+        _e("credit", "150", "2026-11-01", "C-C"),
+        _e("debit", "100", "2026-11-10", "C-C"),
+        _e("debit", "80", "2026-11-20", "C-C"),
+    ])
+    row = _rows(out)["C-C"]
+    assert row["outstanding"] == "30.00"
+    assert "creditBalance" not in row
+    assert out["totalCreditBalance"] == "0.00"
+    assert out["consistent"] is True
+
+
+def test_prepayment_does_not_cross_customers():
+    out = _report([
+        _e("credit", "150", "2026-11-01", "C-A"),
+        _e("debit", "100", "2026-11-10", "C-B"),
+    ])
+    rows = _rows(out)
+    assert rows["C-A"]["outstanding"] == "0.00"
+    assert rows["C-A"]["creditBalance"] == "150.00"
+    assert rows["C-B"]["outstanding"] == "100.00"
+    assert "creditBalance" not in rows["C-B"]
+
+
 # ---- 6) 不平必须如实报（红证）----
 
 def test_imbalance_is_reported_not_papered_over():

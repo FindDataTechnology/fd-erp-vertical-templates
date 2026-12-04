@@ -22,10 +22,18 @@ TENANT = "tpl-supply"
 
 
 class _StubKernel:
-    def __init__(self, allowance: str = "0"):
-        self.allowance = allowance          # 1231 贷方已计提额
+    def __init__(self, allowance: str = "0", allowance_entries: list[dict] | None = None):
+        self.allowance = allowance          # 1231 贷方已计提额（全量累计）
         self.submitted: list[dict] = []
         self.proposal_status = "pending"    # 供「跨期 vs 待作废」分流
+        # 1231 分录：按业务日期可做 as-of 汇总；缺省用一条年初分录还原 allowance。
+        self._entries = allowance_entries
+        if self._entries is None:
+            self._entries = ([] if allowance in ("0", 0) else [
+                {"account_code": "1231", "direction": "credit",
+                 "amount": str(allowance), "amount_base": str(allowance),
+                 "booked_on": "2026-01-01",
+                 "posted_at": "2026-01-01T09:00:00+08:00", "line_no": 1}])
 
     def query_balance(self, account_code=None, tenant_id=None):
         if account_code == "1231":
@@ -40,6 +48,15 @@ class _StubKernel:
                 "offset": 0,
                 "limit": 0,
                 "truncated": False}
+
+    def query_entries(self, account_code=None, txn_id=None, tenant_id=None,
+                      dimensions=None, offset=0, limit=100, **_kw):
+        rows = [e for e in self._entries
+                if account_code is None or e["account_code"] == account_code]
+        return {"entries": rows[offset:offset + limit],
+                "data": rows[offset:offset + limit],
+                "total": len(rows), "offset": offset, "limit": limit,
+                "truncated": offset + limit < len(rows)}
 
     def list_proposals(self, status=None, tenant_id=None, offset=0, limit=100):
         return {"proposals": [{"stable_id": r["stable_id"], "status": self.proposal_status}
@@ -78,12 +95,13 @@ def _row(who, amounts, outstanding):
             "outstanding": outstanding}
 
 
-def _lane(tmp_path, *, rows, total="12000", allowance="0", method=None):
+def _lane(tmp_path, *, rows, total="12000", allowance="0", method=None,
+          allowance_entries=None):
     policy = PolicyBook(TENANT, tmp_path)
     if method:
         req = policy.propose({"bad_debt_method": method}, requested_by="owner")
         policy.confirm(req["requestId"], decided_by="owner")
-    kernel = _StubKernel(allowance)
+    kernel = _StubKernel(allowance, allowance_entries)
     lane = BadDebtLane(TENANT, tmp_path, kernel, policy,
                        aging=_StubAging(rows, total))
     return lane, kernel, policy
@@ -253,6 +271,43 @@ def test_status_reports_coverage_and_net(tmp_path):
     assert st["netReceivable"] == "11350.00"
     assert st["coverage"] == "0.0542"
     assert st["method"] == "aging-rate"
+
+
+# ---- 4b) 补跑早期期间不回冲未来（change: fix-bad-debt-as-of-allowance）----
+
+_NOV_ALLOWANCE = [{"account_code": "1231", "direction": "credit",
+                   "amount": "1500", "amount_base": "1500",
+                   "booked_on": "2026-11-30",
+                   "posted_at": "2026-11-30T09:00:00+08:00", "line_no": 1}]
+
+
+def test_backfilling_an_earlier_period_does_not_reverse_a_later_provision(tmp_path):
+    """先跑 11 月 1500，再补 10 月 target 1000：10 月的 existing 必须是 10 月末的 0，
+    而不是全量累计 1500（否则 delta −500 凭空冲回未来的准备）。"""
+    rows = [_row("C-A", ["200000", "0", "0", "0"], "200000")]  # 200000×0.5% = 1000
+    lane, kernel, _policy = _lane(tmp_path, rows=rows, total="200000",
+                                  allowance="1500",
+                                  allowance_entries=_NOV_ALLOWANCE)
+    lane.set_schedule(BANDS, registered_by="cfo")
+
+    out = lane.provision("2026-10")
+    assert out["target"] == "1000.00"
+    assert out["existing"] == "0.00"
+    assert out["delta"] == "1000.00"
+    assert out["direction"] == "increase"
+    # 没有生成 −500 的冲回分录
+    lines = kernel.submitted[0]["lines"]
+    assert [(l["account_code"], l["direction"], l["amount"]) for l in lines] == [
+        ("6602", "debit", "1000.00"), ("1231", "credit", "1000.00")]
+
+
+def test_status_as_of_does_not_mix_in_future_provisions(tmp_path):
+    rows = [_row("C-A", ["200000", "0", "0", "0"], "200000")]
+    lane, _kernel, _policy = _lane(tmp_path, rows=rows, total="200000",
+                                   allowance="1500",
+                                   allowance_entries=_NOV_ALLOWANCE)
+    assert lane.status(as_of="2026-10-31")["allowance"] == "0.00"
+    assert lane.status(as_of="2026-11-30")["allowance"] == "1500.00"
 
 
 # ---- 5) 预演：只算不写 ----

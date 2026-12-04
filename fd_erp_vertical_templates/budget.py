@@ -167,11 +167,23 @@ class BudgetBook:
     """预算登记 + 承诺占用 + 执行查询（口径唯一出处：PolicyBook）。"""
 
     def __init__(self, tenant_id: str, data_dir: str | Path,
-                 kernel: Any, policy: PolicyBook):
+                 kernel: Any, policy: PolicyBook, *, base_currency: str = "CNY"):
         self._tenant = tenant_id
         self._kernel = kernel
         self._policy = policy
+        self._base = str(base_currency or "CNY").strip().upper()
         self._log = EventLog(Path(data_dir) / f"budget-{tenant_id}.jsonl")
+
+    def _check_currency(self, currency: Any, what: str) -> str:
+        """预算/承诺只能记本位币：实际来自内核 `amount_base`，跨币直接相减是错数。"""
+        cur = str(currency or "").strip().upper() or self._base
+        if cur != self._base:
+            raise TemplateError(
+                "INVALID_ARGUMENT",
+                f"{what}须用本位币 {self._base}（实际来自 amount_base）：{cur} "
+                "没有汇率不得直接相减，请先按汇率折算",
+                detail={"currency": cur, "baseCurrency": self._base})
+        return cur
 
     # ---- 口径 ----
 
@@ -233,7 +245,7 @@ class BudgetBook:
         amount_v = _dec(amount, "预算金额")
         if amount_v < 0:
             raise TemplateError("INVALID_ARGUMENT", f"预算金额不能为负：{amount_v}")
-        cur = str(currency or "").strip().upper() or "CNY"
+        cur = self._check_currency(currency, "预算")
 
         rec = {"kind": "budget", "dimension": key, "dimensionValue": dim_value,
                "accountCode": account, "period": pkey, "amount": _fmt(amount_v),
@@ -324,7 +336,7 @@ class BudgetBook:
             raise TemplateError("INVALID_ARGUMENT", f"承诺金额必须大于 0：{amount_v}")
         when = _parse_date(occurred_on, "业务日期")
         pkey = _check_period(period_key(when, grain), grain)
-        cur = str(currency or "").strip().upper() or "CNY"
+        cur = self._check_currency(currency, "承诺")
 
         budget = self._budget(dim_value, account, pkey)
         budget_v = Decimal(0) if budget is None else _dec(budget["amount"], "预算金额")
@@ -424,10 +436,11 @@ class BudgetBook:
             budget = self._budget(dim_value, account, pkey)
             budget_v = Decimal(0) if budget is None else _dec(budget["amount"], "预算金额")
             committed = self._committed(dim_value, account, pkey)
-            remaining = budget_v - committed
             actual, count, unattributed = self._actual(
                 account, pkey, grain,
                 dimensions={kernel_dimension_key(key): dim_value})
+            used = max(committed, actual)      # 与 execution 同口径：承诺与实际取大者
+            remaining = budget_v - used
             rows.append({
                 "accountCode": account,
                 "budget": _fmt(budget_v) if budget is not None else None,
@@ -436,6 +449,9 @@ class BudgetBook:
                 "utilization": ("0" if budget_v == 0
                                 else str((committed / budget_v).quantize(
                                     Decimal("0.0001"), rounding=ROUND_HALF_UP))),
+                "actualUtilization": ("0" if budget_v == 0
+                                      else str((actual / budget_v).quantize(
+                                          Decimal("0.0001"), rounding=ROUND_HALF_UP))),
                 "actual": _fmt(actual), "actualEntries": count,
                 "unattributedActual": _fmt(unattributed),
                 "overBudget": remaining < 0,
@@ -449,10 +465,13 @@ class BudgetBook:
         return {
             "dimension": key, "kernelDimensionKey": kernel_dimension_key(key),
             "dimensionValue": dim_value, "period": pkey,
-            "grain": grain, "control": cfg["budget_control"], "rows": rows,
+            "grain": grain, "control": cfg["budget_control"],
+            "currency": self._base, "rows": rows,
             "totals": {k: _fmt(v) for k, v in totals.items()},
             "caliber_note": "承诺由本车道按维度记；实际来自内核已落账分录，**按同一维度汇总**"
                             "（内核分录自 add-ledger-dimensions 起带维度）。"
+                            "`remaining = 预算 − max(承诺, 实际)`，与执行整表同口径；"
+                            "`utilization` 是承诺比率，`actualUtilization` 是实际比率。"
                             "`unattributedActual` 是同科目同期**未标注维度**的净额——"
                             "它不属于任何维度，别把它悄悄漏掉",
         }
@@ -659,7 +678,7 @@ class BudgetBook:
             "dimension": dim_key, "kernelDimensionKey": dim_of,
             "period": pkey, "periods": periods, "cumulative": cumulative,
             "grain": grain, "control": cfg["budget_control"],
-            "threshold": str(limit),
+            "currency": self._base, "threshold": str(limit),
             "rows": rows, "alerts": alerts, "unbudgeted": unbudgeted,
             "unattributed": unattributed,
             "totals": {k: _fmt(v) for k, v in totals.items()},

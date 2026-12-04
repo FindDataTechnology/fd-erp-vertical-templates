@@ -158,6 +158,7 @@ class AgingReport:
         labels = _bucket_labels(tuple(buckets))
         # 每个归属：按时间排队的未结清项（FIFO 核销）
         open_items: dict[str, list[dict[str, Any]]] = {}
+        # 预收/预付池：核销多余金额先存这里，后续开放项出现时先抵扣，再入账龄桶。
         offset_balance: dict[str, Decimal] = {}
         for e in entries:
             who = str(((e.get("dimensions") or {}).get(dim)) or "").strip() \
@@ -165,7 +166,15 @@ class AgingReport:
             amount = _dec(e.get("amount_base") or e.get("amount"))
             queue = open_items.setdefault(who, [])
             if e.get("direction") == open_dir:
-                queue.append({"_when": e["_when"], "amount": amount})
+                rest = amount
+                pool = offset_balance.get(who, Decimal(0))
+                if pool > 0:
+                    take = min(pool, rest)
+                    pool -= take
+                    rest -= take
+                    offset_balance[who] = pool
+                if rest > 0:
+                    queue.append({"_when": e["_when"], "amount": rest})
                 continue
             # 核销项（应收的收款 / 应付的付款）：先冲最早未结项，冲不完记成预收/预付
             rest = amount

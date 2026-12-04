@@ -251,6 +251,37 @@ def test_status_shows_budget_committed_and_utilization(tmp_path):
     assert status["totals"]["remaining"] == "7000.000000"
 
 
+def test_status_flags_actual_overspend_without_any_commitment(tmp_path):
+    """change: fix-budget-status-actual-overspend.
+
+    预算 100k、无承诺、已落账实际 150k：状态必须与 execution 同口径报超支，
+    而不是 remaining=100k / utilization=0 的「一切正常」。
+    """
+    entries = [_entry(ACC, "debit", "150000", "2026-11-10 09:00:00+08:00", DIM)]
+    book = _book(tmp_path, entries=entries)
+    book.set_budget(DEPT, ACC, "2026-11", 100000)
+    row = book.status(DEPT, "2026-11")["rows"][0]
+    assert row["actual"] == "150000.000000"
+    assert row["remaining"] == "-50000.000000"       # 100000 − max(0, 150000)
+    assert row["overBudget"] is True
+    assert row["utilization"] == "0.0000"             # 承诺比率保留
+    assert row["actualUtilization"] == "1.5000"      # 实际比率
+    # execution 必须给同一个结论
+    ex = book.execution("2026-11")["rows"][0]
+    assert ex["overBudget"] is True and ex["remaining"] == "-50000.000000"
+
+
+def test_status_still_uses_commitment_when_it_is_the_larger_side(tmp_path):
+    entries = [_entry(ACC, "debit", "50000", "2026-11-10 09:00:00+08:00", DIM)]
+    book = _book(tmp_path, entries=entries)
+    book.set_budget(DEPT, ACC, "2026-11", 100000)
+    book.commit(DEPT, ACC, 120000, ref="PO-1", occurred_on="2026-11-05")
+    row = book.status(DEPT, "2026-11")["rows"][0]
+    assert row["remaining"] == "-20000.000000"       # 100000 − max(120000, 50000)
+    assert row["overBudget"] is True
+    assert row["actualUtilization"] == "0.5000"
+
+
 DIM = {"department": DEPT}
 
 

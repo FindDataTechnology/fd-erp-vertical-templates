@@ -34,7 +34,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
-from .dates import period_end as _period_end
+from .dates import entry_date, period_end as _period_end
 from .errors import TemplateError
 from .eventlog import EventLog
 from .policy import PolicyBook
@@ -189,15 +189,39 @@ class BadDebtLane:
 
     # ---- 计提 ----
 
-    def _allowance_balance(self) -> Decimal:
-        """账上已有的坏账准备（`1231` 贷方净额，正数=已计提）。"""
-        out = self._kernel.query_balance(account_code=ALLOWANCE_ACCOUNT) or {}
-        rows = [r for r in (out.get("data") or out.get("items") or [])
-                if isinstance(r, dict)]
+    def _allowance_balance(self, as_of: Any | None = None) -> Decimal:
+        """截至 `as_of` 账上已有的坏账准备（`1231` 贷方净额，正数=已计提）。
+
+        余额必须按期末取：内核 `query_balance` 没有期间参数，取的是全量累计；
+        用它算早期期间的 delta 会把未来期间的计提当成「已存在」，补跑旧期就凭空冲回。
+        所以这里走分录，只汇总业务日期 <= 期末的 1231 发生额。
+        """
+        cutoff = None
+        if as_of not in (None, ""):
+            try:
+                cutoff = date.fromisoformat(str(as_of)[:10])
+            except ValueError as exc:
+                raise TemplateError("INVALID_ARGUMENT",
+                                    f"截至日不合法：{as_of!r}（须 YYYY-MM-DD）") from exc
         total = Decimal(0)
-        for row in rows:
-            # compute_balance 的 balance 是「借 − 贷」；准备在贷方，取反得已计提额。
-            total += -_dec(row.get("balance") or 0, "准备余额")
+        offset = 0
+        while True:
+            out = self._kernel.query_entries(account_code=ALLOWANCE_ACCOUNT,
+                                             offset=offset, limit=200) or {}
+            rows = [r for r in (out.get("entries") or out.get("data") or [])
+                    if isinstance(r, dict)]
+            if not rows:
+                break
+            for row in rows:
+                when = entry_date(row)
+                if when is None or (cutoff is not None and when > cutoff):
+                    continue
+                amount = _dec(row.get("amount_base") or row.get("amount"), "准备金额")
+                # compute_balance 的 balance 是「借 − 贷」；准备在贷方，取反得已计提额。
+                total += -amount if row.get("direction") == "debit" else amount
+            offset += len(rows)
+            if len(rows) < 200:
+                break
         return total
 
     @staticmethod
@@ -259,7 +283,7 @@ class BadDebtLane:
                                 "buckets": per_bucket})
         target = target.quantize(Q2, rounding=ROUND_HALF_UP)
 
-        existing = self._allowance_balance()
+        existing = self._allowance_balance(cutoff)
         delta = (target - existing).quantize(Q2, rounding=ROUND_HALF_UP)
 
         base = {"period": key, "asOf": cutoff, "method": method,
@@ -436,7 +460,7 @@ class BadDebtLane:
         cutoff = str(as_of or "").strip() or date.today().isoformat()
         aging = self._aging_engine().report(cutoff)
         outstanding = _dec(aging["totalOutstanding"], "应收合计")
-        allowance = self._allowance_balance()
+        allowance = self._allowance_balance(cutoff)
         coverage = (allowance / outstanding).quantize(Decimal("0.0001"),
                                                       rounding=ROUND_HALF_UP) \
             if outstanding > 0 else Decimal(0)

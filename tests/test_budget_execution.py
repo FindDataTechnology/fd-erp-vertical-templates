@@ -191,6 +191,31 @@ def test_quarterly_grain_cumulates_from_the_first_quarter(tmp_path):
     assert row["actual"] == "3000.000000"
 
 
+def test_non_base_currency_is_refused_instead_of_compared(tmp_path):
+    """change: fix-budget-currency-comparison.
+
+    实际来自内核 `amount_base`（本位币）；USD 预算 10000 与 CNY 实际 70000 直接相减
+    会报 700%。没有汇率就不许相减——非本位币预算/承诺一律拒，且不落半条记录。
+    """
+    entries = [_entry("5200", "debit", "70000", "2026-11-06", "D-01")]
+    book = _book(tmp_path, entries=entries)
+
+    with pytest.raises(TemplateError) as ei:
+        book.set_budget("D-01", "5200", PERIOD, 10000, currency="USD")
+    assert "本位币" in ei.value.message
+    assert book.budgets(PERIOD) == []
+
+    book.set_budget("D-01", "5200", PERIOD, 10000)      # 本位币照常
+    with pytest.raises(TemplateError) as ei:
+        book.commit("D-01", "5200", 5000, ref="PO-1",
+                    occurred_on="2026-11-05", currency="USD")
+    assert "本位币" in ei.value.message
+    assert list(book._commit_state()["active"]) == []
+    out = book.execution(PERIOD)
+    assert out["currency"] == "CNY"                     # 口径显式声明
+    assert out["rows"][0]["actualRate"] == "7.0000"     # 70000/10000：同本位币才成立
+
+
 # ---- 6) 口径纪律 ----
 
 def test_undimensioned_actual_is_listed_separately(tmp_path):
