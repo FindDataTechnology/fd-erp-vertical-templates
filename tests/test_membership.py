@@ -96,3 +96,132 @@ def test_stored_value_submits_balanced_proposal(tmp_path):
     # 调整不自动过账
     book.adjust(m, "-5", note="纠正")
     assert len(k.calls) == 3
+
+
+# ---- change fix-membership-stored-value-idempotency：幂等 + 并发 ----
+
+import threading  # noqa: E402
+
+
+def test_topup_external_ref_is_idempotent(tmp_path):
+    """同一支付流水重试两次：一条事实、余额 100、一个内核 proposal。"""
+    k = _Kernel()
+    book = MembershipBook("t1", tmp_path, kernel=k)
+    m = book.create_member("13800000000")["ref"]
+    first = book.topup(m, "100", external_ref="pay-1")
+    second = book.topup(m, "100", external_ref="pay-1")
+    assert second["duplicate"] is True
+    assert second["ref"] == first["ref"]
+    assert book.stored_balance(m) == 100
+    assert len(book.stored_history(m)["rows"]) == 1
+    assert len(k.calls) == 1
+
+
+def test_consume_idempotency_key_deducts_once(tmp_path):
+    book = MembershipBook("t1", tmp_path)
+    m = book.create_member("13800000000")["ref"]
+    book.gift(m, "100")
+    a = book.consume(m, "30", idempotency_key="c-1")
+    b = book.consume(m, "30", idempotency_key="c-1")
+    assert b["duplicate"] is True and b["ref"] == a["ref"]
+    assert book.stored_balance(m) == 70
+    # gift + 一次 consume
+    assert len(book.stored_history(m)["rows"]) == 2
+
+
+def test_distinct_external_refs_record_two_facts(tmp_path):
+    """正例：不同流水不误判重复。"""
+    book = MembershipBook("t1", tmp_path)
+    m = book.create_member("13800000000")["ref"]
+    book.topup(m, "100", external_ref="pay-1")
+    book.topup(m, "50", external_ref="pay-2")
+    assert book.stored_balance(m) == 150
+    assert len(book.stored_history(m)["rows"]) == 2
+
+
+class _GateAppendBook(MembershipBook):
+    """撑开「查重 → append」窗口：无锁时多个同 ref 线程都会 append。"""
+
+    def __init__(self, *args, gate, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._gate = gate
+        self.armed = False
+
+    def _append(self, rec):
+        if self.armed and rec.get("record") == "stored_value":
+            try:
+                self._gate.wait(timeout=1.0)
+            except threading.BrokenBarrierError:
+                pass
+        super()._append(rec)
+
+
+def test_concurrent_topup_same_ref_records_once(tmp_path):
+    gate = threading.Barrier(10)
+    book = _GateAppendBook("t1", tmp_path, gate=gate)
+    m = book.create_member("13800000000")["ref"]
+    book.armed = True
+    errors: list[BaseException] = []
+
+    def worker():
+        try:
+            book.topup(m, "100", external_ref="pay-x")
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+
+    assert not errors, errors
+    rows = book.stored_history(m)["rows"]
+    assert len(rows) == 1, f"同 ref 被记了 {len(rows)} 条"
+    assert book.stored_balance(m) == 100
+
+
+class _GateBalanceBook(MembershipBook):
+    """撑开「读余额 → append」窗口：无锁时并发 consume 都读到同一余额。"""
+
+    def __init__(self, *args, gate, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._gate = gate
+        self.armed = False
+
+    def stored_balance(self, ref):
+        bal = super().stored_balance(ref)
+        if self.armed:
+            try:
+                self._gate.wait(timeout=1.0)
+            except threading.BrokenBarrierError:
+                pass
+        return bal
+
+
+def test_concurrent_consume_cannot_go_negative(tmp_path):
+    gate = threading.Barrier(2)
+    book = _GateBalanceBook("t1", tmp_path, gate=gate)
+    m = book.create_member("13800000000")["ref"]
+    book.gift(m, "100")
+    book.armed = True
+    results: list[dict] = []
+    errors: list[TemplateError] = []
+
+    def worker():
+        try:
+            results.append(book.consume(m, "80"))
+        except TemplateError as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+
+    assert book.stored_balance(m) >= 0, "并发消费把余额做成负数"
+    assert len(results) == 1, f"应恰好一笔成功，实际 {len(results)}"
+    assert len(errors) == 1
+    refs = [r["ref"] for r in book.stored_history(m)["rows"]]
+    assert len(refs) == len(set(refs)), f"编号撞号：{refs}"
