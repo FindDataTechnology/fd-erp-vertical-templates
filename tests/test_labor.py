@@ -158,3 +158,51 @@ def test_historical_abnormal_cross_day_shift_reports_error(book):
     with pytest.raises(TemplateError) as ei:
         book.hours("S1", date_from="2026-11-30", date_to="2026-12-01")
     assert "数据异常" in ei.value.message
+
+
+# ---- fix-labor-crossday-hours-allocation：工时按自然日窗口交集分摊 ----
+
+def test_hours_counts_cross_day_shift_on_next_day(book):
+    night = _shift(book, name="夜班", start="22:00", end="06:00", cross=True)
+    book.assign("S1", "E1", "2026-11-30", night)
+    out = book.hours("S1", date_from="2026-12-01", date_to="2026-12-01")
+    assert out["total_hours"] == 6.0
+    assert out["by_staff"]["E1"] == 6.0
+
+
+def test_hours_counts_cross_day_shift_on_start_day(book):
+    night = _shift(book, name="夜班", start="22:00", end="06:00", cross=True)
+    book.assign("S1", "E1", "2026-11-30", night)
+    out = book.hours("S1", date_from="2026-11-30", date_to="2026-11-30")
+    assert out["total_hours"] == 2.0
+
+
+def test_hours_cross_day_shift_across_month_boundary(book):
+    night = _shift(book, name="夜班", start="22:00", end="06:00", cross=True)
+    book.assign("S1", "E1", "2026-11-30", night)
+    out = book.hours("S1", date_from="2026-11-30", date_to="2026-12-02")
+    assert out["total_hours"] == 8.0
+
+
+def test_hours_total_consistent_with_split_queries(book):
+    night = _shift(book, name="夜班", start="22:00", end="06:00", cross=True)
+    book.assign("S1", "E1", "2026-11-30", night)
+    a = book.hours("S1", date_from="2026-11-30", date_to="2026-11-30")
+    b = book.hours("S1", date_from="2026-12-01", date_to="2026-12-01")
+    whole = book.hours("S1", date_from="2026-11-30", date_to="2026-12-01")
+    assert a["total_hours"] + b["total_hours"] == whole["total_hours"] == 8.0
+
+
+def test_hours_same_day_shift_unchanged(book):
+    s1 = _shift(book)
+    book.assign("S1", "E1", "2026-11-30", s1)
+    book.assign("S1", "E1", "2026-12-01", s1)
+    out = book.hours("S1", date_from="2026-11-30", date_to="2026-12-01")
+    assert out["total_hours"] == 16.0
+
+
+def test_hours_cross_day_shift_excluded_when_outside_window(book):
+    night = _shift(book, name="夜班", start="22:00", end="06:00", cross=True)
+    book.assign("S1", "E1", "2026-11-30", night)
+    out = book.hours("S1", date_from="2026-12-05", date_to="2026-12-06")
+    assert out["total_hours"] == 0.0

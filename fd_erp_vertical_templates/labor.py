@@ -260,18 +260,28 @@ class LaborBook:
         date_to = _day(date_to, "截止日期")
         if date_to < date_from:
             raise TemplateError("INVALID_ARGUMENT", "截止日期不得早于起始日期")
+        win_start = date.fromisoformat(date_from).toordinal() * 1440
+        win_end = date.fromisoformat(date_to).toordinal() * 1440 + 1440
         total = 0
         by_staff: dict[str, int] = {}
-        for row in self.roster(store, date_from=date_from, date_to=date_to):
+        # 跨天班次起始日可能早于窗口：放宽 ±1 天再按绝对区间取交集。
+        d0 = date.fromisoformat(date_from)
+        d1 = date.fromisoformat(date_to)
+        for row in self.roster(store,
+                               date_from=(d0 - timedelta(days=1)).isoformat(),
+                               date_to=(d1 + timedelta(days=1)).isoformat()):
             p = row["payload"]
             if staff and p.get("staff") != staff:
                 continue
             shift = self._require("shift", p["shift_ref"])
-            start, end = self._span(shift, str(p["date"]))
-            minutes = max(0, end - start)
+            start_abs, end_abs = self._span(shift, str(p["date"]))
+            minutes = max(0, min(end_abs, win_end) - max(start_abs, win_start))
+            if minutes <= 0:
+                continue
             total += minutes
             by_staff[str(p.get("staff"))] = by_staff.get(str(p.get("staff")), 0) + minutes
         return {"store": store, "date_from": date_from, "date_to": date_to,
                 "total_hours": round(total / 60, 2),
                 "by_staff": {k: round(v / 60, 2) for k, v in sorted(by_staff.items())},
-                "caliber_note": "只做班次时长算术与聚合；不计算薪资/加班费/社保个税"}
+                "caliber_note": "只做班次时长算术与聚合；不计算薪资/加班费/社保个税；"
+                                "跨天班次按自然日窗口实际重叠分摊计入"}
