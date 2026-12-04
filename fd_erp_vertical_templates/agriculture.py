@@ -21,6 +21,7 @@ from __future__ import annotations
 import secrets
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,19 @@ def _day(value: Any, what: str) -> str:
     except ValueError as exc:
         raise TemplateError("INVALID_ARGUMENT", f"{what}须为 YYYY-MM-DD：{value!r}") from exc
     return text
+
+
+def _qty_value(kind: str, key: str, raw: Any, *, allow_zero: bool) -> Decimal:
+    try:
+        value = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError) as exc:
+        raise TemplateError("INVALID_ARGUMENT",
+                            f"{kind} 的 {key} 须为数值：{raw!r}") from exc
+    if not value.is_finite() or value < 0 or (not allow_zero and value == 0):
+        raise TemplateError(
+            "INVALID_ARGUMENT",
+            f"{kind} 的 {key} 须为{'非负' if allow_zero else '正'}数：{raw!r}")
+    return value
 
 
 class AgricultureBook:
@@ -247,6 +261,16 @@ class AgricultureBook:
             raise TemplateError("INVALID_ARGUMENT",
                                 f"{kind} 缺必填字段：{', '.join(missing)}")
         data = dict(data)
+        qty: dict[str, Decimal] = {}
+        for key in ("qty", "fresh_qty", "dry_qty"):
+            if key in data:
+                qty[key] = _qty_value(kind, key, data[key],
+                                      allow_zero=(key == "dry_qty"))
+        if "fresh_qty" in qty and "dry_qty" in qty and qty["dry_qty"] > qty["fresh_qty"]:
+            raise TemplateError(
+                "INVALID_ARGUMENT",
+                f"{kind} 的 dry_qty 不得大于 fresh_qty："
+                f"{data['dry_qty']!r} > {data['fresh_qty']!r}")
         data["date"] = _day(data["date"], "记录日期 date")
         if "plot" in required:
             self._require("master", str(data["plot"]))

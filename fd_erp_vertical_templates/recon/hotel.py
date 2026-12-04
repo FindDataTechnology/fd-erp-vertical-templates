@@ -23,6 +23,9 @@ from .three_way import align_pair
 #: 回写白名单科目（与跨境/餐饮同纪律：资金类分录禁写）。
 WRITEBACK_ALLOWED_ACCOUNTS = {"1100", "1300", "2100", "4000", "4010", "5000", "5100", "5200"}
 
+#: 不算在住的预订状态：取消/未到店不计房晚、收入、出租率，也不进差异核对。
+NON_STAY_STATUSES = {"cancelled", "no_show"}
+
 
 def _dec(value: Any) -> Decimal:
     return Decimal(str(value or "0"))
@@ -70,12 +73,17 @@ class RoomInventory:
         return qty
 
     def _reserved(self, store: str, room_type: str, day: str) -> int:
+        released: dict[str, int] = {}
+        for f in self._facts:
+            if (f["kind"] == "release" and f["store"] == store
+                    and f["room_type"] == room_type):
+                released[f["ref"]] = released.get(f["ref"], 0) + f["qty"]
         total = 0
         for f in self._facts:
             if (f["kind"] == "reservation" and f["store"] == store
                     and f["room_type"] == room_type
                     and day in _nights(f["checkin"], f["checkout"])):
-                total += f["qty"]
+                total += max(f["qty"] - released.get(f["ref"], 0), 0)
         return total
 
     def available(self, store: str, room_type: str, day: str) -> int:
@@ -107,6 +115,18 @@ class RoomInventory:
         self._facts.append(fact)
         return {"reserved": dict(fact), "nights": nights}
 
+    def release(self, store: str, room_type: str, checkin: str, checkout: str,
+                qty: int, *, ref: str, by: str) -> dict[str, Any]:
+        """释放某笔占用的房态（只追加事实，不改写原 reservation）。"""
+        if qty <= 0:
+            raise TemplateError("INVALID_ARGUMENT", "释放房数须为正")
+        nights = _nights(checkin, checkout)
+        fact = {"kind": "release", "store": store, "room_type": room_type,
+                "checkin": checkin, "checkout": checkout, "qty": int(qty),
+                "ref": ref, "by": by}
+        self._facts.append(fact)
+        return {"released": dict(fact), "nights": nights}
+
     def history(self) -> list[dict[str, Any]]:
         return [dict(f) for f in self._facts]
 
@@ -127,6 +147,11 @@ class HotelNightAudit:
 
     def daily_close(self, day: str) -> dict[str, Any]:
         bookings = self._bookings.read_day_bookings(self._hotel, day)
+        # 取消/未到店不是当日房晚：不计流水、出租率，也不报假 missing 差异。
+        bookings = [b for b in bookings
+                    if str(b.get("status")
+                           or (b.get("raw") or {}).get("status") or "").lower()
+                    not in NON_STAY_STATUSES]
         channels: dict[str, list[dict[str, Any]]] = {
             name: adapter.read_settlements(self._hotel, day)
             for name, adapter in self._channels.items()}

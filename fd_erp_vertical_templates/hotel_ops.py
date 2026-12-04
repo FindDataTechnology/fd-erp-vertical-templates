@@ -23,7 +23,7 @@ from .connectors.hotel import BookingSourceAdapter, PmsRoomAdapter
 from .connectors.payments import PaymentChannelAdapter
 from .connectors.hotel import _norm_booking
 from .errors import TemplateError
-from .recon.hotel import HotelNightAudit, RoomInventory
+from .recon.hotel import NON_STAY_STATUSES, HotelNightAudit, RoomInventory
 
 
 class _InternalBookingAdapter(BookingSourceAdapter):
@@ -67,14 +67,18 @@ class HotelOps:
     def _load(self) -> None:
         if self._path is None or not self._path.is_file():
             return
+        # 落盘是整条预订快照（取消=再写一次），按 order_ref 折叠，最后一条为准。
+        merged: dict[str, dict[str, Any]] = {}
         for line in self._path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line:
                 continue
             try:
-                self._bookings.append(json.loads(line))
+                rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            merged[str(rec.get("order_ref"))] = rec
+        self._bookings = list(merged.values())
 
     def _persist(self, booking: dict[str, Any]) -> None:
         if self._path is None:
@@ -108,6 +112,9 @@ class HotelOps:
         # qty=1 间；区间占用由 RoomInventory 校验（超售抛 OVERSELL）
         check_availability(profile, attrs, inventory=self._inventory, qty=1,
                            ref=order_ref, by=by)
+        if status.lower() in NON_STAY_STATUSES:  # 取消/未到店不占房
+            self._inventory.release(self._hotel, room_type, checkin, checkout, 1,
+                                    ref=order_ref, by=by)
         payload = hotel_booking_event_payload(
             order_ref=order_ref, amount=amount, currency=currency, attrs=attrs,
             status=status, at=at, ancillary_revenue=ancillary_revenue,
@@ -134,6 +141,29 @@ class HotelOps:
 
     def bookings(self) -> list[dict[str, Any]]:
         return list(self._bookings)
+
+    def cancel(self, order_ref: str, reason: str, *, at: str,
+               by: str = "front") -> dict[str, Any]:
+        """取消预订：释放房态并留审计（重复取消幂等，不再释放）。"""
+        tag = str(order_ref or "").strip()
+        booking = next((b for b in self._bookings if b["order_ref"] == tag), None)
+        if booking is None:
+            raise TemplateError("NOT_FOUND", f"预订不存在：{tag!r}",
+                                detail={"order_ref": tag})
+        if not str(reason or "").strip():
+            raise TemplateError("INVALID_ARGUMENT", "取消必须给理由")
+        raw = booking["raw"]
+        if str(raw.get("status") or "").lower() in NON_STAY_STATUSES:
+            return {"order_ref": tag, "status": raw["status"], "duplicate": True}
+        raw.update({"status": "cancelled", "cancel_reason": str(reason),
+                    "cancelled_at": at, "cancelled_by": by})
+        booking["event_payload"]["status"] = "cancelled"
+        release = self._inventory.release(
+            self._hotel, booking["room_type"], booking["checkin"],
+            booking["checkout"], 1, ref=tag, by=by)
+        self._persist(booking)
+        return {"order_ref": tag, "status": "cancelled", "duplicate": False,
+                "release": release}
 
     # ---- 夜审 ----
 

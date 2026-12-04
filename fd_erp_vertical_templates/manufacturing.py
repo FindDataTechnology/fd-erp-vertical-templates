@@ -301,6 +301,12 @@ class ManufacturingLane:
         """领料进在制品：借 1401 / 贷 1200。单位成本必须由人给。"""
         order = self._order(ref)
         tag = order["ref"]
+        if self._completed(tag) > 0:
+            raise TemplateError(
+                "INVALID_ARGUMENT",
+                f"工单 {tag} 已完工，不能再领料（补料须走显式重算，"
+                "否则已转出成本被静默改写）",
+                detail={"ref": tag})
         if not isinstance(lines, list) or not lines:
             raise TemplateError("INVALID_ARGUMENT", "领料明细不能为空")
         allowed = {r["sku"] for r in order["requirements"]}
@@ -410,8 +416,22 @@ class ManufacturingLane:
                 "INVALID_ARGUMENT",
                 f"工单 {tag} 还没有归集成本：先领料再完工（0 成本入库看着正常）",
                 detail={"ref": tag})
-        unit_cost = accumulated / planned
-        amount = (done_now * unit_cost).quantize(Q2, rounding=ROUND_HALF_UP)
+        completed_cost = sum((_dec(r.get("total"), "完工成本")
+                              for r in self._events("complete")
+                              if r.get("ref") == tag), Decimal(0))
+        wip = accumulated - completed_cost
+        if wip <= 0:
+            raise TemplateError(
+                "INVALID_ARGUMENT", f"工单 {tag} 没有剩余在制品可转出",
+                detail={"ref": tag})
+        remaining_qty = planned - done
+        # 按剩余 WIP / 剩余数量结转；末件把 WIP 转平（尾差进最后一件）。
+        if done_now == remaining_qty:
+            amount = wip.quantize(Q2, rounding=ROUND_HALF_UP)
+        else:
+            amount = (wip * done_now / remaining_qty).quantize(
+                Q2, rounding=ROUND_HALF_UP)
+        unit_cost = (amount / done_now).quantize(Q2, rounding=ROUND_HALF_UP)
 
         sequential = len(self._events("complete"))
         stable_id = f"mfg-complete:{tag}:{sequential + 1}"
@@ -433,7 +453,8 @@ class ManufacturingLane:
         return {"ref": tag, "stableId": stable_id, "bookedOn": day,
                 "qty": _fmt_qty(done_now), "unitCost": _fmt(unit_cost),
                 "total": _fmt(amount), "proposal": proposal,
-                "caliber_note": "单位成本 = 已归集在制品 ÷ 计划数量；完工只出待确认 proposal"}
+                "caliber_note": "单位成本 = 剩余在制品 ÷ 剩余应完工数量；末件转平 WIP 尾差；"
+                                "完工只出待确认 proposal"}
 
     # ---- 状态与对账 ----
 

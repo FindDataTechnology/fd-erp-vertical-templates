@@ -101,6 +101,49 @@ def test_nightly_close_integrates_bookings_and_settlements(monkeypatch):
     assert report["occupancy"]["rooms_sold"] == 1
 
 
+# ---------------------------------------------------------------- 取消 / 非在住
+#
+# 负例：区间内的 cancelled/no_show 预订被夜审算作在住（房晚/收入/ADR 抬高、
+# 假 missing 差异），且取消永不释放房态（可售房减少、可能假超售）。
+
+def test_night_audit_excludes_cancelled_and_no_show(monkeypatch):
+    monkeypatch.setenv("ERP_BYOK_PAY_SYNTHETIC", "1")
+    ops = _ops_with_rooms()
+    ops.book(order_ref="BK-C", channel="direct", room_type="deluxe",
+             checkin="2026-12-01", checkout="2026-12-02", amount="300",
+             currency="CNY", status="cancelled",
+             at="2026-12-01T00:00:00Z", by="front")
+    ops.book(order_ref="BK-N", channel="direct", room_type="deluxe",
+             checkin="2026-12-01", checkout="2026-12-02", amount="300",
+             currency="CNY", status="no_show",
+             at="2026-12-01T00:00:00Z", by="front")
+    report = ops.nightly_close(
+        "2026-12-01",
+        channel_adapters={"synthetic": SyntheticPayAdapter([])},
+        pms_adapter=SyntheticPmsAdapter(rooms_available=10))["report"]
+    flows, occ, diffs = report["flows"], report["occupancy"], report["diffs"]
+    assert flows["booking_flow_count"] == 0          # 旧实现 2
+    assert flows["room_nights_sold"] == 0
+    assert flows["room_revenue"] == "0"
+    assert occ["rooms_sold"] == 0 and occ["adr"] is None
+    assert diffs["diff_count"] == 0                  # 旧实现假 missing_in_right
+
+
+def test_cancel_releases_room_inventory():
+    ops = _ops_with_rooms()
+    ops.book(order_ref="BK-1", channel="direct", room_type="deluxe",
+             checkin="2026-12-01", checkout="2026-12-02", amount="100",
+             currency="CNY", at="2026-12-01T00:00:00Z", by="front")
+    assert ops.available("deluxe", "2026-12-01") == 1
+    out = ops.cancel("BK-1", "客户取消", at="2026-12-01T01:00:00Z", by="front")
+    assert out["status"] == "cancelled"
+    assert ops.available("deluxe", "2026-12-01") == 2
+    # 幂等：重复取消不再释放（否则会把可售房越放越多）
+    again = ops.cancel("BK-1", "重复", at="2026-12-01T02:00:00Z", by="front")
+    assert again["duplicate"] is True
+    assert ops.available("deluxe", "2026-12-01") == 2
+
+
 # ---------------------------------------------------------------- 多晚 / 续住
 #
 # 负例：10 间房、12-01 到店 4 笔 3 晚（300/晚、总 900）。旧实现把整段 nights 记

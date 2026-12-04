@@ -138,6 +138,49 @@ def test_revision_revalidates_and_void_hides(book):
     assert book.history("operation", op["ref"])[-1]["event"] == "voided"
 
 
+# ---------------------------------------------------------------- 数量校验
+#
+# 负例：qty/fresh_qty/dry_qty 原样收字符串，负值、非数字、干重>鲜重都能入库，
+# 加工损耗可算出负数，溯源页显示「1→5」。
+
+def test_negative_and_non_numeric_quantities_are_rejected(book):
+    base = _base(book); plot = _plot(book, base); crop = _crop(book)
+    for qty in ("-10", "abc", ""):
+        with pytest.raises(TemplateError) as ei:
+            book.record_operation("sow", {"date": "2026-11-01", "plot": plot,
+                                          "crop": crop, "qty": qty,
+                                          "person": "张三"})
+        assert "qty" in ei.value.message
+
+
+def test_process_rejects_dry_heavier_than_fresh(book):
+    base = _base(book); plot = _plot(book, base); crop = _crop(book)
+    book.record_operation("sow", {"date": "2026-11-01", "plot": plot,
+                                  "crop": crop, "qty": "10", "person": "张三"})
+    batch = book.create_batch(plot, crop, "2026-11-01", "2026-11-30")
+    with pytest.raises(TemplateError) as ei:
+        book.record_operation("process", {"date": "2026-11-20",
+                                          "batch": batch["ref"], "fresh_qty": "1",
+                                          "dry_qty": "5", "method": "烘干",
+                                          "person": "张三"})
+    assert "dry_qty" in ei.value.message
+    # 干重 = 鲜重 ⇒ 损耗 0，允许；干重 0 也允许（全损耗）
+    ok = book.record_operation("process", {"date": "2026-11-20",
+                                           "batch": batch["ref"], "fresh_qty": "5",
+                                           "dry_qty": "5", "method": "烘干",
+                                           "person": "张三"})
+    assert ok["payload"]["fresh_qty"] == "5"
+
+
+def test_revision_rejects_invalid_quantity(book):
+    base = _base(book); plot = _plot(book, base); crop = _crop(book)
+    op = book.record_operation("sow", {"date": "2026-11-01", "plot": plot,
+                                       "crop": crop, "qty": "10", "person": "张三"})
+    with pytest.raises(TemplateError):
+        book.revise_operation(op["ref"], {"qty": "-1"})
+    assert book.operations()[0]["payload"]["qty"] == "10"
+
+
 def test_operation_client_ref_is_idempotent(book):
     base = _base(book); plot = _plot(book, base); crop = _crop(book)
     a = book.record_operation("sow", {"date": "2026-11-01", "plot": plot,

@@ -269,6 +269,38 @@ def test_status_names_a_ledger_gap(tmp_path):
     assert status["difference"] == "70.00"
 
 
+# ---- 完工后领料 / 末次清平 ----
+#
+# 负例：完工后仍可领料，`complete` 又固定用 accumulated/planned 分摊 ⇒
+# 分批完工转出 ≠ 投入、满产仍挂残余 WIP（计划 3 领 100 时尾差 0.01 永不转平）。
+
+def test_issue_after_completion_is_rejected(tmp_path):
+    lane = _lane(tmp_path)
+    _bom(lane)
+    lane.order("FG-1", "2", ref="WO-1")
+    lane.issue("WO-1", [{"sku": "RM-1", "qty": "2", "unit_cost": "30"}])   # 60
+    lane.complete("WO-1", "1")
+    with pytest.raises(TemplateError) as ei:
+        lane.issue("WO-1", [{"sku": "RM-1", "qty": "2", "unit_cost": "30"}])
+    assert "完工" in ei.value.message          # 旧实现静默接受 ⇒ 红
+
+
+def test_last_completion_clears_wip_tail(tmp_path):
+    lane = _lane(tmp_path)
+    _bom(lane)
+    lane.order("FG-1", "3", ref="WO-1")
+    lane.issue("WO-1", [{"sku": "RM-1", "qty": "4", "unit_cost": "25"}])   # 100
+    first = lane.complete("WO-1", "1")
+    second = lane.complete("WO-1", "1")
+    third = lane.complete("WO-1", "1")
+    assert Decimal(first["total"]) + Decimal(second["total"]) + Decimal(third["total"]) \
+        == Decimal("100")
+    assert third["total"] == "33.33"                       # 尾差在第二件吸收
+    status = lane.status("WO-1")
+    assert status["wipBalance"] == "0.00"                  # 旧实现 0.01
+    assert status["completedCost"] == "100.00"
+
+
 # ---- 中央厨房：出成率与逐层工单 ----
 
 def test_recipe_yield_expands_requirements(tmp_path):
