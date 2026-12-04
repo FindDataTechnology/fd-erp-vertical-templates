@@ -117,3 +117,44 @@ def test_hours_are_arithmetic_only(book):
     assert out["total_hours"] == 16.0
     assert out["by_staff"]["E1"] == 16.0
     assert "不计算薪资" in out["caliber_note"]
+
+
+# ---- fix-labor-crossday-shift-validation：cross_day 结束<=开始 + 跨度上限 ----
+
+def test_cross_day_shift_with_end_after_start_is_rejected(book):
+    with pytest.raises(TemplateError) as ei:
+        book.create_shift("S1", "伪跨天", "09:00", "18:00", cross_day=True)
+    assert "跨天" in ei.value.message
+
+
+def test_cross_day_shift_with_equal_times_is_24h(book):
+    ref = book.create_shift("S1", "全天", "00:00", "00:00", cross_day=True)["ref"]
+    shift = book.shifts("S1")[0]
+    assert shift["payload"]["cross_day"] is True
+
+
+def test_cross_day_shift_normal_night_is_ok(book):
+    ref = book.create_shift("S1", "夜班", "22:00", "06:00", cross_day=True)["ref"]
+    assert ref
+
+
+def test_same_day_shift_end_before_start_still_rejected(book):
+    with pytest.raises(TemplateError):
+        book.create_shift("S1", "倒置", "18:00", "09:00")
+
+
+def test_historical_abnormal_cross_day_shift_reports_error(book):
+    # 修复前创建的数据（cross_day 且 end>start）：hours 报数据错误而非静默 33h。
+    book._append({"record": "shift", "kind": "shift", "ref": "SHIFT-ABN-000001",
+                  "event": "created",
+                  "payload": {"store": "S1", "name": "伪跨天", "start": "09:00",
+                              "end": "18:00", "cross_day": True},
+                  "at": "2026-01-01T00:00:00+00:00", "by": "legacy"})
+    book._append({"record": "roster", "kind": "roster", "ref": "RST-ABN-000001",
+                  "event": "created",
+                  "payload": {"store": "S1", "staff": "E1", "date": "2026-11-30",
+                              "shift_ref": "SHIFT-ABN-000001"},
+                  "at": "2026-01-01T00:00:00+00:00", "by": "legacy"})
+    with pytest.raises(TemplateError) as ei:
+        book.hours("S1", date_from="2026-11-30", date_to="2026-12-01")
+    assert "数据异常" in ei.value.message

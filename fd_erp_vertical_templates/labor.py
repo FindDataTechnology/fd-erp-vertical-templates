@@ -92,7 +92,11 @@ class LaborBook:
             raise TemplateError("INVALID_ARGUMENT", "班次须有门店 store 与名称 name")
         start_t = _clock(start, "开始时间 start")
         end_t = _clock(end, "结束时间 end")
-        if not cross_day and _minutes(end_t) <= _minutes(start_t):
+        if cross_day:
+            if not _minutes(end_t) <= _minutes(start_t):
+                raise TemplateError("INVALID_ARGUMENT",
+                                    "跨天班次的结束时间必须早于或等于开始时间（= 表示 24 小时）")
+        elif _minutes(end_t) <= _minutes(start_t):
             raise TemplateError("INVALID_ARGUMENT",
                                 "非跨天班次的结束时间必须晚于开始时间")
         data = {"store": store, "name": name, "start": start_t.strftime("%H:%M"),
@@ -119,9 +123,14 @@ class LaborBook:
     def _span(self, shift: dict[str, Any], day: str) -> tuple[int, int]:
         start = _minutes(_clock(shift["payload"]["start"], "开始"))
         end = _minutes(_clock(shift["payload"]["end"], "结束"))
+        cross_day = bool(shift["payload"].get("cross_day"))
+        if cross_day and end > start:
+            # 历史异常数据（修复前允许创建 end>start 的跨天班次）：报数据错误而非静默计 33h。
+            raise TemplateError("INVALID_ARGUMENT",
+                                f"班次数据异常（跨天但结束>{start}）：{shift['ref']}")
         base = date.fromisoformat(day).toordinal() * 1440
         start_abs = base + start
-        end_abs = base + end + (1440 if shift["payload"].get("cross_day") else 0)
+        end_abs = base + end + (1440 if cross_day else 0)
         return start_abs, end_abs
 
     def _validate_assignment(self, store: str, staff: str, day: str, shift_ref: str,
