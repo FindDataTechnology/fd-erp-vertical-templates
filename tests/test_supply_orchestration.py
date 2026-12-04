@@ -7,6 +7,9 @@
 """
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from fd_erp_vertical_templates.masterdata import MasterData
@@ -257,6 +260,7 @@ class FakeCreditKernel:
                       "reserved": reserved, "available": available}
         self.reserve_calls: list[dict] = []
         self.release_calls: list[tuple] = []
+        self._lock = threading.Lock()  # 并发重试测试：镜像内核的单点串行化
 
     def query_credit(self, customer_id):
         return dict(self.state)
@@ -264,14 +268,21 @@ class FakeCreditKernel:
     def reserve_credit(self, customer_id, stable_id, amount, currency,
                        source_ref=None, expires_at=None):
         assert expires_at, "占用必须带失效时点（模板层按单据类型给出）"
-        self.reserve_calls.append({"customer_id": customer_id,
-                                   "stable_id": stable_id, "amount": amount,
-                                   "currency": currency, "expires_at": expires_at})
-        from decimal import Decimal
-        self.state["reserved"] = str(Decimal(self.state["reserved"])
-                                     + Decimal(amount))
-        self.state["available"] = str(Decimal(self.state["available"])
-                                      - Decimal(amount))
+        # 与真内核同语义：stable_id 幂等，重复占用不二次扣额。
+        with self._lock:
+            is_new = not any(c["stable_id"] == stable_id
+                             for c in self.reserve_calls)
+            self.reserve_calls.append({"customer_id": customer_id,
+                                       "stable_id": stable_id, "amount": amount,
+                                       "currency": currency,
+                                       "expires_at": expires_at})
+            if not is_new:
+                return {"stable_id": stable_id, "status": "existing"}
+            from decimal import Decimal
+            self.state["reserved"] = str(Decimal(self.state["reserved"])
+                                         + Decimal(amount))
+            self.state["available"] = str(Decimal(self.state["available"])
+                                          - Decimal(amount))
         return {"stable_id": stable_id, "status": "reserved"}
 
     def release_credit(self, customer_id, stable_id, released_by="system", reason=None):
@@ -342,6 +353,62 @@ def test_order_frozen_customer_blocked(tmp_path, order_board):
         board.accept_order(ids["customer"], [
             {"product_code": "P001", "qty": 1, "unit": "件"}], DAY)
     assert ei.value.code == "MASTER_DATA_STATE"
+
+
+def test_accept_order_idempotency_key_retry_single_allocation(order_board):
+    """同 idempotency_key 重投：返回首单、不追加订单事件、不二次占额。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "300"})
+    lines = [{"product_code": "P001", "qty": 1, "unit": "件"}]
+    first = board.accept_order(ids["customer"], lines, DAY,
+                               idempotency_key="frontend-7f3a")
+    second = board.accept_order(ids["customer"], lines, DAY,
+                                idempotency_key="frontend-7f3a")
+    assert first["accepted"] is True and second["accepted"] is True
+    assert first.get("duplicate") is not True
+    assert second["duplicate"] is True
+    assert first["order_ref"] == second["order_ref"]
+    assert (first["credit_reservation"]["stable_id"]
+            == second["credit_reservation"]["stable_id"])
+    # 只有一张订单事件、额度只扣一次（100 从 300 → 200）
+    assert len(board.pending_requests()) == 1
+    assert kernel.state["available"] == "200"
+    assert kernel.state["reserved"] == "100"
+
+
+def test_accept_order_idempotency_key_concurrent_single_allocation(order_board):
+    """并发重放同一键：内核收到同一 stable_id，落额只发生一次。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "300"})
+    lines = [{"product_code": "P001", "qty": 1, "unit": "件"}]
+    barrier = threading.Barrier(4)
+
+    def hit(_):
+        barrier.wait()
+        return board.accept_order(ids["customer"], lines, DAY,
+                                  idempotency_key="retry-race-1")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(hit, range(4)))
+    refs = {r["order_ref"] for r in results}
+    stables = {r["credit_reservation"]["stable_id"] for r in results}
+    assert len(refs) == 1 and len(stables) == 1  # 同一单、同一幂等键
+    assert kernel.state["available"] == "200"     # 只扣一次
+    assert kernel.state["reserved"] == "100"
+
+
+def test_accept_order_without_key_warns_non_idempotent(order_board, caplog):
+    """向后兼容：无键仍受理，但记 warn 且两次调用单号不同（非幂等）。"""
+    import logging
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "300"})
+    lines = [{"product_code": "P001", "qty": 1, "unit": "件"}]
+    with caplog.at_level(logging.WARNING,
+                         logger="fd_erp_vertical_templates.orchestration"):
+        a = board.accept_order(ids["customer"], lines, DAY)
+        b = board.accept_order(ids["customer"], lines, DAY)
+    assert a["order_ref"] != b["order_ref"]
+    assert any("idempotency_key" in rec.getMessage() for rec in caplog.records)
 
 
 # ---- fail-closed / 如实接线：InProcess 对新工具不伪造成功（真内核库）----
