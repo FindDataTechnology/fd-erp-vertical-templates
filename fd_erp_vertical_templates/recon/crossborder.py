@@ -339,6 +339,13 @@ class CrossborderRecon:
         """
         amount = _diff_amount(diff)
         currency = _diff_currency(diff, default=self._base)
+        left_currency, right_currency = diff.get("left_currency"), diff.get("right_currency")
+        if left_currency and right_currency and str(left_currency) != str(right_currency):
+            raise TemplateError(
+                "INVALID_ARGUMENT",
+                "两侧币种不一致，不能直接用单侧金额/币种生成更正分录",
+                detail={"left_currency": str(left_currency),
+                        "right_currency": str(right_currency)})
         if not amount or Decimal(amount) <= 0:
             raise TemplateError("INVALID_ARGUMENT",
                                 "差异缺金额或金额非正，无法出核对建议分录",
@@ -355,10 +362,21 @@ class CrossborderRecon:
                      {"account_code": "1300", "direction": "credit", "amount": amount,
                       "currency": currency}]
         else:  # amount_mismatch / status_mismatch → 按差额（更正建议）
-            lines = [{"account_code": "1300", "direction": "debit", "amount": amount,
-                      "currency": currency},
-                     {"account_code": "4000", "direction": "credit", "amount": amount,
-                      "currency": currency}]
+            # 右侧多收（right > left）要冲减应收，方向随左-右差额走。
+            reverse = (kind == "amount_mismatch"
+                       and diff.get("left_amount") and diff.get("right_amount")
+                       and Decimal(str(diff["left_amount"]))
+                       < Decimal(str(diff["right_amount"])))
+            if reverse:
+                lines = [{"account_code": "4000", "direction": "debit",
+                          "amount": amount, "currency": currency},
+                         {"account_code": "1300", "direction": "credit",
+                          "amount": amount, "currency": currency}]
+            else:
+                lines = [{"account_code": "1300", "direction": "debit",
+                          "amount": amount, "currency": currency},
+                         {"account_code": "4000", "direction": "credit",
+                          "amount": amount, "currency": currency}]
         for line in lines:
             if line["account_code"] not in WRITEBACK_ALLOWED_ACCOUNTS:
                 raise TemplateError(

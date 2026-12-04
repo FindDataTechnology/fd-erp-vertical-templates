@@ -112,6 +112,19 @@ def test_amount_tolerance():
                    left_side="orders", right_side="payments",
                    amount_tolerance="0.01")
     assert r["matched_count"] == 1 and not r["diffs"]
+    # 容差内差异必须留痕，不是静默归零
+    assert r["matched"][0]["amount_delta"] == "0.01"
+    assert r["totals"]["amount_delta_within_tolerance"] == "0.01"
+
+
+@pytest.mark.parametrize("tol", ["Infinity", "NaN", "-1", "1000001"])
+def test_amount_tolerance_must_be_bounded(tol):
+    """容差必须有限、非负、有上限；非法值拒绝而不是吞掉全部差异。"""
+    with pytest.raises(TemplateError) as ei:
+        align_pair([_rec("o1", "100")], [_rec("p1", "200", side="R")],
+                   left_side="orders", right_side="payments",
+                   amount_tolerance=tol)
+    assert ei.value.code == "INVALID_ARGUMENT"
 
 
 def test_status_leg_needs_explanation_logistics():
@@ -193,6 +206,35 @@ def test_correction_lines_reject_non_positive_amount():
         assert ei.value.code == "INVALID_ARGUMENT", amount
     with pytest.raises(TemplateError) as ei:
         recon.propose_correction_lines({"kind": "amount_mismatch"})
+    assert ei.value.code == "INVALID_ARGUMENT"
+
+
+def test_correction_lines_follow_diff_direction():
+    """右侧多收 ⇒ 冲减应收（反向）；左侧多 ⇒ 维持挂应收方向。"""
+    recon = CrossborderRecon("s")
+    over = recon.propose_correction_lines({
+        "kind": "amount_mismatch", "left_amount": "100", "right_amount": "120",
+        "left_currency": "CNY", "right_currency": "CNY"})
+    by_acc = {l["account_code"]: l for l in over}
+    assert by_acc["4000"]["direction"] == "debit"
+    assert by_acc["1300"]["direction"] == "credit"
+    assert all(l["amount"] == "20" for l in over)
+    short = recon.propose_correction_lines({
+        "kind": "amount_mismatch", "left_amount": "120", "right_amount": "100",
+        "left_currency": "CNY", "right_currency": "CNY"})
+    by_acc = {l["account_code"]: l for l in short}
+    assert by_acc["1300"]["direction"] == "debit"
+    assert by_acc["4000"]["direction"] == "credit"
+
+
+def test_correction_lines_reject_cross_currency():
+    """两侧币种不一致时不得用单侧金额/币种凑分录。"""
+    recon = CrossborderRecon("s")
+    with pytest.raises(TemplateError) as ei:
+        recon.propose_correction_lines({
+            "kind": "amount_mismatch", "left_amount": "100",
+            "left_currency": "CNY", "right_amount": "20",
+            "right_currency": "USD"})
     assert ei.value.code == "INVALID_ARGUMENT"
 
 
