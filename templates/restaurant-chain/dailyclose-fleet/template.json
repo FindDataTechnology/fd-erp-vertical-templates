@@ -37,8 +37,8 @@
     "parentRef": "reconciler",
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:restaurant-connector-pack}}",
-     "presetId": "erp-restaurant-recon-discipline"
+     "packId": "{{PACK_ID:restaurant-dailyclose-roles}}",
+     "presetId": "rest-close-watcher"
     },
     "kpiSlots": [
      {
@@ -64,8 +64,8 @@
     "parentRef": "decider",
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:restaurant-connector-pack}}",
-     "presetId": "erp-restaurant-recon-discipline"
+     "packId": "{{PACK_ID:restaurant-dailyclose-roles}}",
+     "presetId": "rest-close-reconciler"
     },
     "kpiSlots": [
      {
@@ -96,8 +96,8 @@
     "parentRef": null,
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:restaurant-connector-pack}}",
-     "presetId": "erp-restaurant-recon-discipline"
+     "packId": "{{PACK_ID:restaurant-dailyclose-roles}}",
+     "presetId": "rest-close-decider"
     },
     "kpiSlots": [
      {
@@ -123,8 +123,8 @@
     "parentRef": "decider",
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:restaurant-connector-pack}}",
-     "presetId": "erp-restaurant-recon-discipline"
+     "packId": "{{PACK_ID:restaurant-dailyclose-roles}}",
+     "presetId": "rest-kitchen-ops"
     },
     "kpiSlots": [
      {
@@ -278,10 +278,7 @@
  ],
  "_casting": {
   "packDependencies": {
-   "restaurant-connector-pack": "{{PACK_ID:restaurant-connector-pack}}",
-   "restaurant-account-mapping-pack": "{{PACK_ID:restaurant-account-mapping-pack}}",
-   "fleet-data-qa": "{{PACK_ID:fleet-data-qa}}",
-   "fleet-brief-report": "{{PACK_ID:fleet-brief-report}}"
+   "restaurant-dailyclose-roles": "{{PACK_ID:restaurant-dailyclose-roles}}"
   },
   "note": "日结巡检 23:30 起逐店错峰（驱动内部门店间隔 ≥30min）；核对 00:00、拍板 00:30 错峰。确认门只在拍板岗（owner 席位）。首个 POS 厂商适配器随首单客户上线（挂账）；未适配厂商走导出文件通道。"
  }

@@ -202,35 +202,42 @@ def test_supply_chain_specs_are_customer_neutral():
 
 _PACK_PLACEHOLDER = "{{PACK_ID:"
 
-#: 发布名 → 本仓目录名。key 取 fleet-packs 上架时的源目录名（跨仓一致），
-#: 本仓目录只是模板资产落位；二者不同名时在此显式登记，不靠猜。
+#: 发布名 → (vertical 目录, 本仓目录名)。key 取 fleet-packs 上架时的源目录名。
 _PUBLISH_TO_LOCAL = {
-    "supply-chain-connector-pack": "connector-pack",
+    "supply-chain-connector-pack": ("supply-chain", "connector-pack"),
+    "restaurant-connector-pack": ("restaurant-chain", "connector-pack"),
+    "hotel-connector-pack": ("hotel-chain", "connector-pack"),
+}
+
+#: 本期纳入可铸造性门的垂直模板根（hotel/restaurant 此前未纳入是缺口本身）。
+VERTICALS = {
+    "supply-chain": SUPPLY_CHAIN,
+    "hotel-chain": REPO / "templates" / "hotel-chain",
+    "restaurant-chain": REPO / "templates" / "restaurant-chain",
 }
 
 #: 跨仓岗位包源（fleet-packs 是铸造源仓；模板的 target 可以指向那里的包）。
-#: 可用 ERP_LEDGER_FLEET_PACKS_ERP 覆盖——CI 不检出该仓，本地用它复现 CI 的 skip 面。
-FLEET_PACKS_ERP = Path(os.environ.get("ERP_LEDGER_FLEET_PACKS_ERP")
-                       or REPO.parent / "fleet-packs" / "erp")
+#: 可用 ERP_LEDGER_FLEET_PACKS 覆盖——CI 不检出该仓，本地用它复现 CI 的 skip 面。
+FLEET_PACKS = Path(os.environ.get("ERP_LEDGER_FLEET_PACKS")
+                   or REPO.parent / "fleet-packs")
 
 
 def _local_packs() -> dict[str, Path]:
     """可解析的 pack：发布名（或目录名）→ manifest/pack 路径。
 
-    两个来源：本仓模板资产（templates/supply-chain/**/pack.json）+ 跨仓铸造源
-    （fleet-packs/erp/*/manifest.json）。岗位包放铸造源仓而不是模板资产，理由：
-    模板资产受边界审计（确认门不许离开拍板席位）与 appliance 打包摘要约束，
-    而岗位包是运行时供给物。
+    两个来源：本仓模板资产（templates/<vertical>/**/pack.json）+ 跨仓铸造源
+    （fleet-packs/<vertical>/*/manifest.json，含岗位包与舰队包）。
     """
     out: dict[str, Path] = {}
-    for path in SUPPLY_CHAIN.rglob("pack.json"):
-        out[path.parent.name] = path
-        for pub, local in _PUBLISH_TO_LOCAL.items():
-            if local == path.parent.name:
-                out[pub] = path
-    if FLEET_PACKS_ERP.exists():
-        for path in FLEET_PACKS_ERP.glob("*/manifest.json"):
+    for vertical, root in VERTICALS.items():
+        for path in root.rglob("pack.json"):
             out[path.parent.name] = path
+            for pub, (pub_vertical, local) in _PUBLISH_TO_LOCAL.items():
+                if pub_vertical == vertical and local == path.parent.name:
+                    out[pub] = path
+    if FLEET_PACKS.exists():
+        for path in FLEET_PACKS.glob("*/*/manifest.json"):
+            out.setdefault(path.parent.name, path)
     return out
 
 
@@ -240,7 +247,7 @@ def _agent_ids(pack_path: Path) -> set[str]:
 
 
 def _fleet_blueprints() -> list[Path]:
-    return sorted(SUPPLY_CHAIN.glob("*/template.json"))
+    return sorted(p for root in VERTICALS.values() for p in root.glob("*/template.json"))
 
 
 def test_blueprint_pack_presets_resolve_to_local_agents():
@@ -263,10 +270,10 @@ def test_blueprint_pack_presets_resolve_to_local_agents():
             if not pack_id.startswith(_PACK_PLACEHOLDER):
                 continue
             name = pack_id[len(_PACK_PLACEHOLDER):].rstrip("}")
-            if name not in packs and not FLEET_PACKS_ERP.exists():
+            if name not in packs and not FLEET_PACKS.exists():
                 # 跨仓铸造源（fleet-packs）不在位：这条我们**看不到**，不是它错了。
                 # 如实跳过，而不是让 CI 因为少检出一个兄弟仓而红（2026-11-08 首次上 CI 即撞）。
-                pytest.skip(f"跨仓铸造源不在位（{FLEET_PACKS_ERP}），无法核对 {{PACK_ID:{name}}}")
+                pytest.skip(f"跨仓铸造源不在位（{FLEET_PACKS}），无法核对 {{PACK_ID:{name}}}")
             assert name in packs, f"{bp_path.name}: {member.get('ref')} 引用了本仓无源的包 {name}"
             ids = _agent_ids(packs[name])
             assert target.get("presetId") in ids, (

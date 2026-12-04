@@ -37,12 +37,20 @@
     "parentRef": "reconciler",
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:hotel-connector-pack}}",
-     "presetId": "erp-hotel-recon-discipline"
+     "packId": "{{PACK_ID:hotel-night-audit-roles}}",
+     "presetId": "hotel-night-audit-watcher"
     },
     "kpiSlots": [
-     {"key": "hotels_closed", "label": "已夜审门店", "unit": "店"},
-     {"key": "diffs_found", "label": "差异条目", "unit": "条"}
+     {
+      "key": "hotels_closed",
+      "label": "已夜审门店",
+      "unit": "店"
+     },
+     {
+      "key": "diffs_found",
+      "label": "差异条目",
+      "unit": "条"
+     }
     ],
     "cadence": {
      "cron": "30 23 * * *",
@@ -56,13 +64,25 @@
     "parentRef": "decider",
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:hotel-connector-pack}}",
-     "presetId": "erp-hotel-recon-discipline"
+     "packId": "{{PACK_ID:hotel-night-audit-roles}}",
+     "presetId": "hotel-night-audit-reconciler"
     },
     "kpiSlots": [
-     {"key": "diffs_classified", "label": "已定性差异", "unit": "条"},
-     {"key": "proposals_written", "label": "回写提案", "unit": "条"},
-     {"key": "escalated", "label": "升级拍板", "unit": "单"}
+     {
+      "key": "diffs_classified",
+      "label": "已定性差异",
+      "unit": "条"
+     },
+     {
+      "key": "proposals_written",
+      "label": "回写提案",
+      "unit": "条"
+     },
+     {
+      "key": "escalated",
+      "label": "升级拍板",
+      "unit": "单"
+     }
     ],
     "cadence": {
      "cron": "0 0 * * *",
@@ -76,12 +96,20 @@
     "parentRef": null,
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:hotel-connector-pack}}",
-     "presetId": "erp-hotel-recon-discipline"
+     "packId": "{{PACK_ID:hotel-night-audit-roles}}",
+     "presetId": "hotel-night-audit-decider"
     },
     "kpiSlots": [
-     {"key": "decided", "label": "已拍板", "unit": "单"},
-     {"key": "confirmed", "label": "确认落账", "unit": "笔"}
+     {
+      "key": "decided",
+      "label": "已拍板",
+      "unit": "单"
+     },
+     {
+      "key": "confirmed",
+      "label": "确认落账",
+      "unit": "笔"
+     }
     ],
     "cadence": {
      "cron": "30 0 * * *",
@@ -95,12 +123,20 @@
     "parentRef": "decider",
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:hotel-connector-pack}}",
-     "presetId": "erp-hotel-recon-discipline"
+     "packId": "{{PACK_ID:hotel-night-audit-roles}}",
+     "presetId": "hotel-channel-ops"
     },
     "kpiSlots": [
-     {"key": "channels_checked", "label": "已核渠道", "unit": "个"},
-     {"key": "oversell_alerts", "label": "超售/关房提醒", "unit": "条"}
+     {
+      "key": "channels_checked",
+      "label": "已核渠道",
+      "unit": "个"
+     },
+     {
+      "key": "oversell_alerts",
+      "label": "超售/关房提醒",
+      "unit": "条"
+     }
     ],
     "cadence": {
      "cron": "40 8 * * *",
@@ -112,20 +148,73 @@
   "orchestration": {
    "mode": "schedule",
    "edges": [
-    {"kind": "trigger", "from": "cron(30 23 * * *)", "to": "night-audit-watcher"},
-    {"kind": "trigger", "from": "cron(0 0 * * *)", "to": "reconciler"},
-    {"kind": "trigger", "from": "cron(30 0 * * *)", "to": "decider"},
-    {"kind": "handoff", "from": "night-audit-watcher", "to": "reconciler"},
-    {"kind": "handoff", "from": "reconciler", "to": "decider"}
+    {
+     "kind": "trigger",
+     "from": "cron(30 23 * * *)",
+     "to": "night-audit-watcher"
+    },
+    {
+     "kind": "trigger",
+     "from": "cron(0 0 * * *)",
+     "to": "reconciler"
+    },
+    {
+     "kind": "trigger",
+     "from": "cron(30 0 * * *)",
+     "to": "decider"
+    },
+    {
+     "kind": "handoff",
+     "from": "night-audit-watcher",
+     "to": "reconciler"
+    },
+    {
+     "kind": "handoff",
+     "from": "reconciler",
+     "to": "decider"
+    }
    ]
   },
   "i18n": {
    "en": {
     "name": "Hotel Night-Audit Cluster (Template)",
     "members": {
-     "night-audit-watcher": {"title": "Night-Audit Watcher", "kpiSlots": {"hotels_closed": {"label": "Hotels closed"}, "diffs_found": {"label": "Diffs found"}}},
-     "reconciler": {"title": "Reconciler", "kpiSlots": {"diffs_classified": {"label": "Diffs classified"}, "proposals_written": {"label": "Proposals written"}, "escalated": {"label": "Escalations"}}},
-     "decider": {"title": "Approver (Owner)", "kpiSlots": {"decided": {"label": "Decided"}, "confirmed": {"label": "Confirmed postings"}}}
+     "night-audit-watcher": {
+      "title": "Night-Audit Watcher",
+      "kpiSlots": {
+       "hotels_closed": {
+        "label": "Hotels closed"
+       },
+       "diffs_found": {
+        "label": "Diffs found"
+       }
+      }
+     },
+     "reconciler": {
+      "title": "Reconciler",
+      "kpiSlots": {
+       "diffs_classified": {
+        "label": "Diffs classified"
+       },
+       "proposals_written": {
+        "label": "Proposals written"
+       },
+       "escalated": {
+        "label": "Escalations"
+       }
+      }
+     },
+     "decider": {
+      "title": "Approver (Owner)",
+      "kpiSlots": {
+       "decided": {
+        "label": "Decided"
+       },
+       "confirmed": {
+        "label": "Confirmed postings"
+       }
+      }
+     }
     }
    }
   }
@@ -146,11 +235,32 @@
   "notify": "proposal-channel"
  },
  "acceptance": [
-  {"id": "a1", "kind": "post-materialized", "target": "夜审巡检岗"},
-  {"id": "a2", "kind": "first-round-fired", "target": "夜审巡检岗"},
-  {"id": "a3", "kind": "report-landed", "target": "核对岗"},
-  {"id": "a4", "kind": "escalate-bounded", "expect": 3},
-  {"id": "a5", "kind": "llm-judged", "target": "拍板岗", "rubric": "日报三段齐备（流水/收款/差异）；核对结论回写为 proposal 待确认；分成输出为核对对账单与核对指令，无任何资金执行面"}
+  {
+   "id": "a1",
+   "kind": "post-materialized",
+   "target": "夜审巡检岗"
+  },
+  {
+   "id": "a2",
+   "kind": "first-round-fired",
+   "target": "夜审巡检岗"
+  },
+  {
+   "id": "a3",
+   "kind": "report-landed",
+   "target": "核对岗"
+  },
+  {
+   "id": "a4",
+   "kind": "escalate-bounded",
+   "expect": 3
+  },
+  {
+   "id": "a5",
+   "kind": "llm-judged",
+   "target": "拍板岗",
+   "rubric": "日报三段齐备（流水/收款/差异）；核对结论回写为 proposal 待确认；分成输出为核对对账单与核对指令，无任何资金执行面"
+  }
  ],
  "mcpServers": [
   {
@@ -169,10 +279,7 @@
  ],
  "_casting": {
   "packDependencies": {
-   "hotel-connector-pack": "{{PACK_ID:hotel-connector-pack}}",
-   "hotel-account-mapping-pack": "{{PACK_ID:hotel-account-mapping-pack}}",
-   "fleet-data-qa": "{{PACK_ID:fleet-data-qa}}",
-   "fleet-brief-report": "{{PACK_ID:fleet-brief-report}}"
+   "hotel-night-audit-roles": "{{PACK_ID:hotel-night-audit-roles}}"
   },
   "note": "夜审巡检 23:30 起逐店错峰（驱动内部门店间隔 ≥30min）；核对 00:00、拍板 00:30、渠道巡检 08:40 错峰。确认门只在拍板岗（owner 席位）。OTA/PMS 逐店 BYOK 开通（挂账）；未适配渠道走导出文件通道。"
  }
