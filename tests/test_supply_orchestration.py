@@ -478,6 +478,39 @@ def test_order_reservation_outlives_seven_day_slow_approval(order_board):
     assert expires - datetime.now(timezone.utc) > timedelta(days=8)
 
 
+def test_pending_order_still_holds_credit_on_day_eight(tmp_path, md):
+    """A 900 pending 到第 8 天仍占额度 ⇒ B 900 被拒（旧实现 7 天 TTL ⇒ 放行）。"""
+    from decimal import Decimal
+
+    class ClockCreditKernel(FakeCreditKernel):
+        def __init__(self, now):
+            super().__init__(limit="1000", ar="0", reserved="0", available="1000")
+            self.now = now
+
+        def query_credit(self, customer_id):
+            held = sum(Decimal(r["amount"]) for r in self.reservations.values()
+                       if r["status"] == "reserved"
+                       and datetime.fromisoformat(r["expires_at"]) > self.now)
+            available = Decimal("1000") - held
+            return {"limit": "1000", "ar_balance": "0",
+                    "reserved": str(held), "available": str(available)}
+
+    m, ids = md
+    kernel = ClockCreditKernel(datetime.now(timezone.utc))
+    board = OrderOrchestrator(
+        "tpl-supply", tmp_path / "data", kernel, m,
+        PricingRuleBook("tpl-supply", tmp_path / "data", master=m))
+    first = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 9, "unit": "件"}], DAY)  # 900
+    assert first["accepted"] is True
+    kernel.now += timedelta(days=8)  # 慢审批：订单仍 pending
+    second = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 9, "unit": "件"}], DAY)  # 900 > 100
+    assert second["accepted"] is False and second["stage"] == "credit_check"
+    assert [e["ref"] for e in board._events()
+            if e.get("record") == "order"] == [first["order_ref"]]
+
+
 def test_complete_order_releases_reservation(order_board):
     board, kernel, ids = order_board
     kernel.state.update({"reserved": "0", "available": "5000"})
