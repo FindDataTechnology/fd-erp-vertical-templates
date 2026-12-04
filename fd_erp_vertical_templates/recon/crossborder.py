@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 from ..errors import TemplateError
 from ..mapping import UNIVERSAL_ACCOUNT_CODES
-from .three_way import align_pair, align_status
+from .three_way import _dec, align_pair, align_status
 
 #: 回写白名单科目（核对回写禁写资金类分录：1000 现金 / 3000-3100 权益不在列）
 WRITEBACK_ALLOWED_ACCOUNTS = frozenset(
@@ -29,17 +29,16 @@ FxProvider = Callable[[str, str], tuple[str, str]]  # currency, as_of -> (rate, 
 
 def _diff_amount(diff: dict[str, Any]) -> str | None:
     """差异金额摘要。amount_mismatch 且双侧都有金额 → 取差额（核对更正是差额）；
-    其余取左优先、右兜底、raw 再兜底。"""
+    其余取左优先、右兜底、raw 再兜底。金额必须有限，否则报 INVALID_ARGUMENT。"""
     if diff.get("kind") == "amount_mismatch" and diff.get("left_amount") \
             and diff.get("right_amount"):
-        delta = abs(Decimal(str(diff["left_amount"]))
-                    - Decimal(str(diff["right_amount"])))
+        delta = abs(_dec(diff["left_amount"]) - _dec(diff["right_amount"]))
         return str(delta)
     for key in ("left_amount", "right_amount"):
         if diff.get(key):
-            return str(diff[key])
+            return str(_dec(diff[key]))
     raw = diff.get("left_raw") or diff.get("right_raw") or {}
-    return raw.get("amount")
+    return str(_dec(raw["amount"])) if raw.get("amount") is not None else None
 
 
 def _diff_currency(diff: dict[str, Any], *, default: str) -> str:
@@ -334,9 +333,16 @@ class CrossborderRecon:
 
         - missing_in_right（右缺：收款侧漏单）→ 借 1300/1100 贷 4000（应收/在途挂起）
         - extra_in_right（右多：收款侧多出）→ 反向（借 4000 贷 1300/1100 冲挂）
-        - amount_mismatch/status_mismatch → 按差额更正建议，由拍板席确认
+        - amount_mismatch → 按差额更正建议，由拍板席确认；
+          status_mismatch → 金额一致无更正分录，走拍板升级（INVALID_ARGUMENT）
         资金类科目（1000/2100/3000/3100）不出现 —— 机器车道禁写资金类分录。
         """
+        kind = diff.get("kind")
+        if kind == "status_mismatch":
+            raise TemplateError(
+                "INVALID_ARGUMENT",
+                "状态不符差异金额一致，无更正分录可出（走拍板升级）",
+                detail={"diff_kind": kind})
         amount = _diff_amount(diff)
         currency = _diff_currency(diff, default=self._base)
         left_currency, right_currency = diff.get("left_currency"), diff.get("right_currency")
@@ -366,7 +372,7 @@ class CrossborderRecon:
                       "currency": currency},
                      {"account_code": "1300", "direction": "credit", "amount": amount,
                       "currency": currency}]
-        else:  # amount_mismatch / status_mismatch → 按差额（更正建议）
+        else:  # amount_mismatch → 按差额（更正建议）
             # 右侧多收（right > left）要冲减应收，方向随左-右差额走。
             reverse = (kind == "amount_mismatch"
                        and diff.get("left_amount") and diff.get("right_amount")

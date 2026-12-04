@@ -512,3 +512,36 @@ def test_fee_report_single_currency_values_unchanged():
     assert rep["totals"]["payment_fee"] == "2"
     assert rep["totals"]["currency"] == "CNY"
     assert rep["totals_status"] == "complete"
+
+
+def test_status_mismatch_has_no_amount_correction():
+    """等额状态差不得按单侧金额整额重记（走拍板升级，与金蝶同口径）。"""
+    recon = CrossborderRecon("s")
+    with pytest.raises(TemplateError) as ei:
+        recon.propose_correction_lines({
+            "kind": "status_mismatch", "left_amount": "100",
+            "right_amount": "100", "left_currency": "CNY",
+            "right_currency": "CNY"})
+    assert ei.value.code == "INVALID_ARGUMENT"
+
+
+def test_correction_lines_reject_invalid_amount_everywhere():
+    """Infinity/NaN/非数字：跨境与餐饮同口径报 INVALID_ARGUMENT，不抛原始异常。"""
+    recon = CrossborderRecon("s")
+    close = StoreDailyClose("st-1", pos_adapter=_FakePos(), channel_adapters={})
+    for amount in ("Infinity", "NaN", "abc"):
+        diff = {"kind": "amount_mismatch", "left_amount": amount,
+                "right_amount": "100", "left_currency": "CNY",
+                "right_currency": "CNY"}
+        for src in (recon, close):
+            with pytest.raises(TemplateError) as ei:
+                src.propose_correction_lines(dict(diff))
+            assert ei.value.code == "INVALID_ARGUMENT", (amount, src)
+
+
+def test_alignment_rejects_non_finite_record_amount():
+    """流水金额本身非有限 → 明确 INVALID_ARGUMENT，不进 amount_mismatch。"""
+    with pytest.raises(TemplateError) as ei:
+        align_pair([_rec("o1", "Infinity")], [_rec("p1", "100", side="R")],
+                   left_side="orders", right_side="payments")
+    assert ei.value.code == "INVALID_ARGUMENT"

@@ -197,3 +197,14 @@ def test_capability_check_flags_hotel_doc_anchor_drift(tmp_path):
     kinds = {c["kind"] for c in res["conflicts"]}
     assert "anchor-drift" in kinds
     assert res["ok"] is False
+
+
+def test_propose_correction_lines_rejects_invalid_amount(monkeypatch):
+    """Infinity/NaN/非数字：酒店更正分录同口径报 INVALID_ARGUMENT。"""
+    audit = _audit([], [], monkeypatch=monkeypatch)
+    for amount in ("Infinity", "NaN", "abc"):
+        with pytest.raises(TemplateError) as ei:
+            audit.propose_correction_lines({
+                "kind": "amount_mismatch", "left_amount": amount,
+                "right_amount": "100"})
+        assert ei.value.code == "INVALID_ARGUMENT", amount

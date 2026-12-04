@@ -33,9 +33,12 @@ MAX_AMOUNT_TOLERANCE = Decimal("1000000")
 
 def _dec(value: Any) -> Decimal:
     try:
-        return Decimal(str(value))
+        dec = Decimal(str(value))
     except (InvalidOperation, TypeError) as exc:
         raise TemplateError("INVALID_ARGUMENT", f"金额非法：{value!r}") from exc
+    if not dec.is_finite():
+        raise TemplateError("INVALID_ARGUMENT", f"金额须为有限数：{value!r}")
+    return dec
 
 
 def align_pair(left: list[dict[str, Any]], right: list[dict[str, Any]], *,
