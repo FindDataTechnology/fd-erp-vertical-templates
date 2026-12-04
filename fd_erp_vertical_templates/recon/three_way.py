@@ -66,14 +66,34 @@ def align_pair(left: list[dict[str, Any]], right: list[dict[str, Any]], *,
         if not link:
             free_left.append(l)
             continue
-        hit_idx = next((i for i, r in enumerate(right)
-                        if i not in used_right and i not in linked_right
-                        and _link_of(r) == link), None)
-        if hit_idx is None:
+        # 同 link 的右侧可多笔（分次收款）：按币种聚合后再与本行比较。
+        cand = [i for i, r in enumerate(right)
+                if i not in used_right and i not in linked_right
+                and _link_of(r) == link]
+        same_cur = [i for i in cand
+                    if str(right[i].get("currency")) == str(l.get("currency"))]
+        pick = same_cur or cand[:1]  # 无同币种时仍取一笔，让 _judge 如实报币种不符
+        if not pick:
             link_miss_left.append(l)
             continue
-        linked_right.add(hit_idx)
-        _judge(l, right[hit_idx], matched, diffs, tol, left_side, right_side)
+        linked_right.update(pick)
+        if len(pick) == 1:
+            _judge(l, right[pick[0]], matched, diffs, tol, left_side, right_side)
+            continue
+        refs = [right[i].get("source_ref") for i in pick]
+        statuses = {str(right[i].get("status")) for i in pick}
+        agg = {
+            "stable_id": "|".join(str(right[i].get("stable_id") or "") for i in pick),
+            "source_ref": refs[0],
+            "amount": str(sum((_dec(right[i].get("amount")) for i in pick),
+                              Decimal(0))),
+            "currency": str(right[pick[0]].get("currency")),
+            "status": statuses.pop() if len(statuses) == 1 else "__mixed__",
+            "raw": [right[i].get("raw") for i in pick],
+            "occurred_at": right[pick[0]].get("occurred_at"),
+        }
+        _judge(l, agg, matched, diffs, tol, left_side, right_side,
+               right_refs=[str(x) for x in refs])
 
     # ---- 2) 同日+同币种+金额（容差内）贪心配对 ----
     residual_left: list[dict[str, Any]] = []
@@ -170,7 +190,8 @@ def _missing_diff(l: dict[str, Any], left_side: str, right_side: str) -> dict[st
 
 def _judge(l: dict[str, Any], r: dict[str, Any], matched: list[dict[str, Any]],
            diffs: list[dict[str, Any]], tol: Decimal,
-           left_side: str, right_side: str) -> None:
+           left_side: str, right_side: str,
+           right_refs: list[str] | None = None) -> None:
     base = {
         "left_ref": l.get("source_ref"), "right_ref": r.get("source_ref"),
         "left_raw": l.get("raw"), "right_raw": r.get("raw"),
@@ -179,6 +200,8 @@ def _judge(l: dict[str, Any], r: dict[str, Any], matched: list[dict[str, Any]],
         "right_currency": str(r.get("currency")),
         "left_day": _day_of(l), "right_day": _day_of(r),
     }
+    if right_refs:
+        base["right_refs"] = right_refs
     if str(l.get("currency")) != str(r.get("currency")):
         diffs.append({**base, "kind": "amount_mismatch",
                       "explanation_hint": f"币种不一致 {l.get('currency')} vs "
@@ -197,6 +220,7 @@ def _judge(l: dict[str, Any], r: dict[str, Any], matched: list[dict[str, Any]],
         return
     matched.append({"left_ref": l.get("source_ref"),
                     "right_ref": r.get("source_ref"),
+                    **({"right_refs": right_refs} if right_refs else {}),
                     "amount": str(l.get("amount")), "currency": l.get("currency")})
 
 

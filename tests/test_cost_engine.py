@@ -44,10 +44,13 @@ class _StubKernel:
 
 
 def _ev(eid, kind, qty, *, cost=None, lot=None, when=DAY, sku="P-1", status="accepted",
-        wh=WH, move=None, transfer_ref=None, transfer_line=None, reason=None):
+        wh=WH, move=None, transfer_ref=None, transfer_line=None, reason=None,
+        return_of=None):
     payload = {"sku": sku, "quantity": str(qty), "unit": "件", "warehouse": wh}
     if lot is not None:
         payload["lot"] = lot
+    if return_of is not None:
+        payload["return_of"] = str(return_of)
     if cost is not None:
         payload["cost"] = str(cost)
         payload["currency"] = "CNY"
@@ -161,6 +164,43 @@ def test_missing_cost_defaults_to_reject_and_blocks(tmp_path):
     with pytest.raises(TemplateError) as ei:
         eng.issue_cost("P-1", 1, warehouse=WH)
     assert "成本未知" in ei.value.message and "不按 0" in ei.value.message
+
+
+def test_return_receipt_inherits_original_issue_cost(tmp_path):
+    """售后退货入库不带 cost 时继承原出库层成本，再销售不 cost_unknown。"""
+    eng = _engine(tmp_path, [
+        _ev(1, "goods_received", 10, cost=10),      # 入库 10@10
+        _ev(2, "goods_issued", 4),                  # 售 4
+        _ev(3, "goods_received", 2, return_of=2),   # 退 2（不带 cost，指回原出库）
+    ])
+    snap = eng.replay()
+    ret = next(r for r in snap["receipts"] if r["eventId"] == 3)
+    assert ret["unitCost"] == "10.000000"
+    assert ret["basis"] == "actual"
+    assert not any(g["reason"] == "cost_unknown" for g in snap["gaps"])
+    assert snap["closing"][0]["qty"] == "8.000000"
+    assert snap["closing"][0]["value"] == "80.000000"
+    # 再销售 8 件仍可计价
+    eng2 = _engine(tmp_path, [
+        _ev(1, "goods_received", 10, cost=10),
+        _ev(2, "goods_issued", 4),
+        _ev(3, "goods_received", 2, return_of=2),
+        _ev(4, "goods_issued", 8),
+    ])
+    snap2 = eng2.replay()
+    assert snap2["issues"][-1]["cost"] == "80.000000"
+    assert not any(g["reason"] == "cost_unknown" for g in snap2["gaps"])
+
+
+def test_unknown_layer_does_not_poison_known_closing(tmp_path):
+    """单层成本未知不把整池拖成 unknown：已知层结存金额仍可算。"""
+    eng = _engine(tmp_path, [_ev(1, "goods_received", 10, cost=10),
+                             _ev(2, "goods_received", 2)])  # 无成本、无退货引用
+    snap = eng.replay()
+    assert any(g["reason"] == "cost_missing" for g in snap["gaps"])
+    assert snap["closing"][0]["qty"] == "12.000000"
+    assert snap["closing"][0]["value"] == "100.000000"  # 只算已知层
+    assert snap["closing"][0]["unknownQty"] == "2.000000"
 
 
 def test_last_cost_basis_marks_and_values(tmp_path):
@@ -549,6 +589,9 @@ def test_stocktake_gain_without_cost_does_not_dilute_unit_cost(tmp_path):
     snap = _engine(tmp_path, events).replay()
     closing = snap["closing"][0]
     assert closing["qty"] == "110.000000"
-    assert closing["value"] is None                   # 不按 0 补、不摊成 9.09
+    # 未知层单列：已知层金额照算（100×10），但不摊成 9.09 的混合单价
+    assert closing["value"] == "1000.000000"
+    assert closing["unitCost"] is None
+    assert closing["unknownQty"] == "10.000000"
     assert any(g["reason"] in ("adjustment_cost_unknown", "cost_unknown")
                for g in snap["gaps"])

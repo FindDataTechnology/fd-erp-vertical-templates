@@ -309,7 +309,8 @@ class InventoryLane:
                     # 可选字段只在真有值时写：成本随事实走（不另存成本表），
                     # 没带就是「不知道成本」——由计价口径决定该批能否暂估，
                     # 绝不在这里补 0（补零会一路污染结存金额与毛利）。
-                    for opt in ("cost", "currency", "po_ref", "serial"):
+                    for opt in ("cost", "currency", "po_ref", "serial",
+                                "return_of"):
                         if line.get(opt) not in (None, ""):
                             payload[opt] = str(line[opt])
                     # `cost` 是**单位成本**（成本引擎按它建层），过账规则要的是**行金额**。
@@ -333,7 +334,10 @@ class InventoryLane:
                                 "stable_id": stable_id,
                                 "event_id": out.get("id"),
                                 "event_status": out.get("status", "pending"),
-                                "duplicate": bool(out.get("duplicate"))})
+                                "duplicate": bool(out.get("duplicate")),
+                                # 读面要能核对退货成本/归属，事实里有的就带出来
+                                **{k: payload[k] for k in ("cost", "return_of")
+                                   if k in payload}})
         return self._record(kind, ref, records, errors, business_at,
                             warehouse=wh, to_warehouse=to_warehouse,
                             requested_by=requested_by, note=note)

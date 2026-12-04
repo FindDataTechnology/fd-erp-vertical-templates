@@ -76,6 +76,37 @@ def test_link_key_matching():
     assert r["matched_count"] == 1 and not r["diffs"]
 
 
+def test_link_multi_payment_sums_to_order():
+    """订单 200 vs 同 link 两笔 100 ⇒ 匹配、无差异（多对一）。"""
+    left = [_rec("o1", 200, raw={"order_id": "ORD-1"})]
+    right = [_rec("pa", 100, side="R", raw={"order_id": "ORD-1"}),
+             _rec("pb", 100, side="R", raw={"order_id": "ORD-1"})]
+    r = align_pair(left, right, left_side="orders", right_side="payments")
+    assert r["matched_count"] == 1
+    assert not r["diffs"]
+    assert sorted(r["matched"][0]["right_refs"]) == ["R:pa", "R:pb"]
+
+
+def test_link_multi_payment_partial_reports_one_mismatch():
+    """订单 200 vs 100+50 ⇒ 一条 amount_mismatch（差 50），不是 mismatch+extra。"""
+    left = [_rec("o1", 200, raw={"order_id": "ORD-1"})]
+    right = [_rec("pa", 100, side="R", raw={"order_id": "ORD-1"}),
+             _rec("pb", 50, side="R", raw={"order_id": "ORD-1"})]
+    r = align_pair(left, right, left_side="orders", right_side="payments")
+    assert [d["kind"] for d in r["diffs"]] == ["amount_mismatch"]
+    assert "50" in r["diffs"][0]["explanation_hint"]
+
+
+def test_link_multi_payment_does_not_merge_other_link():
+    """不同 link 的右侧流水不被合并：仍报缺/多。"""
+    left = [_rec("o1", 200, raw={"order_id": "ORD-1"})]
+    right = [_rec("pa", 100, side="R", raw={"order_id": "ORD-1"}),
+             _rec("pb", 100, side="R", raw={"order_id": "ORD-2"})]
+    r = align_pair(left, right, left_side="orders", right_side="payments")
+    kinds = sorted(d["kind"] for d in r["diffs"])
+    assert kinds == ["amount_mismatch", "extra_in_right"]
+
+
 def test_amount_tolerance():
     r = align_pair([_rec("o1", "100.00")], [_rec("p1", "100.01", side="R")],
                    left_side="orders", right_side="payments",

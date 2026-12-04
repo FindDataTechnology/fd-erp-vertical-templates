@@ -85,6 +85,17 @@ def _fmt(d: Decimal) -> str:
     return format(d.normalize(), "f")
 
 
+def _sign(value: Any) -> int:
+    """数量符号：正=入、负=出；缺失/非法按 0（由更具体的字段校验去报错）。"""
+    if value in (None, ""):
+        return 0
+    try:
+        d = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return 0
+    return (d > 0) - (d < 0)
+
+
 def _now_iso() -> str:
     """带时区的 ISO 时间戳（秒精度足够 TTL；比 date-only 精确到「时刻」）。"""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -1246,8 +1257,9 @@ class OrderOrchestrator:
 
         1. **只记事实，不落分录**：钱进的是商家自有账户，平台不代收、不留存。
            落分录等于虚增平台资产。这条事实不参与过账（`requires_posting: false`）。
-        2. **幂等**：同一 `idempotency_key`（缺省=订单号+金额）重复登记返回首次结果，
-           **不追加第二条事件**——重复确认不能变成二次入账。
+        2. **幂等**：同一 `idempotency_key`（缺省=订单号+凭据号+金额+币种）重复登记
+           返回首次结果，**不追加第二条事件**——重复确认不能变成二次入账；
+           同额不同凭据（分次/多通道付款）必须各自落一条。
         3. **不改订单状态**：它只是「钱到了」这个事实；订单一律经确认车道前进，
            两者是不同的事（到账早于确认、或确认后补记到账都合法）。
         """
@@ -1264,7 +1276,8 @@ class OrderOrchestrator:
             raise TemplateError(
                 "INVALID_ARGUMENT", "到账登记须给凭据引用 proof_ref（银行流水/平台回单号）",
                 detail={"missing": "proof_ref"})
-        key = idempotency_key or f"{order_ref}|{_fmt(amt)}|{currency}"
+        key = idempotency_key or (
+            f"{order_ref}|{str(proof_ref).strip()}|{_fmt(amt)}|{currency}")
         for ev in self._events():
             if ev.get("record") == "payment_received" \
                     and ev.get("idempotency_key") == key:
@@ -1959,6 +1972,60 @@ class AfterSalesOrchestrator:
                 "先过确认门，处置才能完成",
                 detail={"inventory_ref": inventory_ref,
                         "status": doc.get("status"), "required": "confirmed"})
+        req_payload = req.get("payload") or {}
+        req_lines = req_payload.get("lines") or []
+        doc_lines = doc.get("lines") or []
+        want_event = "goods_received" if kind == "receipt" else "goods_issued"
+        want_sign = 1 if kind == "receipt" else -1
+
+        # 申请行按 SKU 汇总数量
+        requested: dict[str, Decimal] = {}
+        for ln in req_lines:
+            code = str(ln.get("product") or ln.get("product_code") or "").strip()
+            if code:
+                requested[code] = requested.get(code, Decimal(0)) + _dec(
+                    ln.get("qty"), f"申请行 {code} 的数量")
+        # 单据行只取与处置方向一致的那一侧（换货出入两方向时可分开核对）
+        rel_lines = [ln for ln in doc_lines
+                     if str(ln.get("event_type") or "") == want_event
+                     or _sign(ln.get("delta")) == want_sign]
+        got: dict[str, Decimal] = {}
+        for ln in rel_lines:
+            code = str(ln.get("sku") or "").strip()
+            if code:
+                got[code] = got.get(code, Decimal(0)) + _dec(
+                    ln.get("quantity"), f"库存行 {code} 的数量")
+
+        extra = sorted(set(got) - set(requested))
+        missing = sorted(set(requested) - set(got))
+        short = [f"{code} 申请 {_fmt(requested[code])} 实有 {_fmt(got[code])}"
+                 for code in sorted(requested) if code in got
+                 and got[code] < requested[code]]
+        if extra or missing or short:
+            raise TemplateError(
+                "INVALID_ARGUMENT",
+                f"库存单据行与售后申请不符：{inventory_ref}"
+                + (f"；多出 SKU {','.join(extra)}" if extra else "")
+                + (f"；缺少 SKU {','.join(missing)}" if missing else "")
+                + (f"；数量不足 {'；'.join(short)}" if short else ""),
+                detail={"inventory_ref": inventory_ref, "extra": extra,
+                        "missing": missing, "short": short,
+                        "requested": {k: _fmt(v) for k, v in requested.items()},
+                        "got": {k: _fmt(v) for k, v in got.items()}})
+
+        # 退货入库单须关联回本订单：无引用或用别的订单的入库单都不能结本单退货。
+        if kind == "receipt":
+            order_ref = str(req_payload.get("order_ref") or "")
+            mismatched = [str(ln.get("return_of") or "") for ln in rel_lines
+                          if str(ln.get("return_of") or "") != order_ref]
+            if mismatched:
+                raise TemplateError(
+                    "INVALID_ARGUMENT",
+                    f"退货入库单未关联回原订单（{inventory_ref}）："
+                    f"应为 {order_ref}，实为 {mismatched[0] or '空'}",
+                    detail={"inventory_ref": inventory_ref,
+                            "expected": order_ref,
+                            "got": mismatched[0]})
 
     def accept(self, ref: str, *, by: str = "ops",
                note: str | None = None) -> dict[str, Any]:

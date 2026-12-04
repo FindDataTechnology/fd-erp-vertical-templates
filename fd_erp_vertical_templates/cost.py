@@ -156,6 +156,9 @@ class CostEngine:
         adjustments: list[dict[str, Any]] = []
         gaps: list[dict[str, Any]] = []
         last_cost: dict[str, Decimal] = {}
+        #: 已计价出库的单价索引（事件 id / source_ref / stable_id → 单价），
+        #: 售后退货入库按 `return_of` 指回原出库时继承该批实际单价。
+        issue_costs: dict[str, Decimal | None] = {}
         #: 调拨源仓出库的耗层结果，等同一 transfer_ref+行号的目的仓入库来继承。
         pending_transfer: dict[tuple[str, str], tuple[list[dict[str, Any]], str | None]] = {}
 
@@ -265,8 +268,13 @@ class CostEngine:
                         gaps.append({"eventId": ev.get("id"), "sku": sku,
                                      "warehouse": wh, "lot": lot, "reason": gap})
                     continue
-                unit_cost, basis = self._receipt_cost(
-                    ev, payload, sku, provisional, last_cost, gaps)
+                ret_ref = str(payload.get("return_of") or "").strip()
+                if payload.get("cost") in (None, "") and ret_ref:
+                    unit_cost, basis = self._return_cost(
+                        ret_ref, sku, issue_costs, last_cost, gaps, ev)
+                else:
+                    unit_cost, basis = self._receipt_cost(
+                        ev, payload, sku, provisional, last_cost, gaps)
                 if unit_cost is not None:
                     last_cost[sku] = unit_cost
                 receipts.append({"eventId": ev.get("id"), "sku": sku, "warehouse": wh,
@@ -311,6 +319,12 @@ class CostEngine:
                                "cost": None if cost is None else _fmt(cost),
                                "unitCost": None if cost is None else _fmt(cost / qty),
                                "layers": consumed, "reason": gap})
+                unit = None if cost is None else cost / qty
+                for link_key in (str(ev.get("id") or ""),
+                                 str(ev.get("source_ref") or ""),
+                                 str(ev.get("stable_id") or "")):
+                    if link_key:
+                        issue_costs[link_key] = unit
             if gap:
                 gaps.append({"eventId": ev.get("id"), "sku": sku, "warehouse": wh,
                              "lot": lot, "reason": gap})
@@ -320,16 +334,24 @@ class CostEngine:
             qty_left = sum((l.qty for l in layers), Decimal(0))
             if qty_left == 0:
                 continue
-            if any(l.unit_cost is None for l in layers):
+            unknown_qty = sum((l.qty for l in layers if l.unit_cost is None),
+                              Decimal(0))
+            known = [l for l in layers if l.unit_cost is not None]
+            if not known:
                 closing.append({"sku": sku, "warehouse": wh, "lot": lot,
                                 "qty": _fmt(qty_left), "value": None,
-                                "unitCost": None, "basis": "unknown"})
+                                "unitCost": None, "basis": "unknown",
+                                "unknownQty": _fmt(unknown_qty)})
                 continue
-            value = sum((l.qty * l.unit_cost for l in layers), Decimal(0))
-            basis = "actual" if all(l.basis == "actual" for l in layers) else "estimated"
+            # 已知层的金额照算；未知层不抹掉它（amount 只覆盖已知部分，unitCost 留空）
+            value = sum((l.qty * l.unit_cost for l in known), Decimal(0))
+            basis = "actual" if all(l.basis == "actual" for l in known) else "estimated"
             closing.append({"sku": sku, "warehouse": wh, "lot": lot,
                             "qty": _fmt(qty_left), "value": _fmt(value),
-                            "unitCost": _fmt(value / qty_left), "basis": basis})
+                            "unitCost": (None if unknown_qty
+                                         else _fmt(value / qty_left)),
+                            "basis": "unknown" if unknown_qty else basis,
+                            "unknownQty": _fmt(unknown_qty)})
         closing.sort(key=lambda r: (r["sku"], r["warehouse"], r["lot"]))
         return {"method": method, "provisionalBasis": provisional,
                 "untilEventId": until_event_id, "receipts": receipts,
@@ -350,20 +372,23 @@ class CostEngine:
                 pool.append(_Layer(qty, unit_cost, basis, event_id, currency, when))
                 return
             cur = pool[0]
-            total_qty = cur.qty + qty
-            if cur.unit_cost is None or unit_cost is None:
-                # 池里任何一层成本未知 → 整池未知：不拿已知部分假装均价
+            if cur.unit_cost is not None and unit_cost is not None:
+                total_qty = cur.qty + qty
+                total_value = cur.qty * cur.unit_cost + qty * unit_cost
                 cur.qty = total_qty
-                cur.unit_cost = None
-                cur.basis = "unknown"
+                cur.unit_cost = total_value / total_qty
+                cur.basis = ("actual" if cur.basis == "actual" and basis == "actual"
+                             else "estimated")
+                return
+            # 未知层不拖垮已知层：known/unknown 分开持有，结存金额仍按已知层算。
+            # （加权池只剩「两个都已知」才合并；任一未知就单开一层并记 gap。）
+            if cur.unit_cost is None and unit_cost is None:
+                cur.qty += qty
+            else:
+                pool.append(_Layer(qty, unit_cost, basis, event_id, currency, when))
+            if unit_cost is None:
                 gaps.append({"eventId": event_id, "sku": sku,
                              "reason": "cost_unknown"})
-                return
-            total_value = cur.qty * cur.unit_cost + qty * unit_cost
-            cur.qty = total_qty
-            cur.unit_cost = total_value / total_qty
-            cur.basis = ("actual" if cur.basis == "actual" and basis == "actual"
-                         else "estimated")
             return
         pool.append(_Layer(qty, unit_cost, basis, event_id, currency, when))
 
@@ -424,6 +449,21 @@ class CostEngine:
                          "reason": "standard_cost_missing"})
             return None, "unknown"
         return hit, "standard"
+
+    def _return_cost(self, return_of: str, sku: str,
+                     issue_costs: dict[str, Decimal | None],
+                     last_cost: dict[str, Decimal],
+                     gaps: list[dict[str, Any]], ev: dict[str, Any]
+                     ) -> tuple[Decimal | None, str]:
+        """退货入库成本：优先继承 `return_of` 指回的原出库单价，退回该 SKU 最近已知成本。"""
+        if return_of in issue_costs and issue_costs[return_of] is not None:
+            return issue_costs[return_of], "actual"
+        hit = last_cost.get(sku)
+        if hit is not None:
+            return hit, "last-cost"
+        gaps.append({"eventId": ev.get("id"), "sku": sku,
+                     "reason": "cost_unknown"})
+        return None, "unknown"
 
     @staticmethod
     def _consume(layers: list[_Layer], qty: Decimal, method: str

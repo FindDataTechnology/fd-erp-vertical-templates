@@ -77,6 +77,13 @@ class FakeInventory:
         return dict(hit)
 
 
+def _receipt_doc(ref, order_ref, *, sku="P001", qty="2", status="confirmed"):
+    return {"ref": ref, "kind": "receipt", "status": status,
+            "lines": [{"line": 1, "side": "", "sku": sku, "quantity": qty,
+                       "delta": qty, "event_type": "goods_received",
+                       "return_of": order_ref}]}
+
+
 @pytest.fixture()
 def env(tmp_path):
     data = tmp_path / "data"
@@ -108,7 +115,8 @@ def env(tmp_path):
                                        [{"product": "P001", "qty": 2}], "return")
     kernel.calls.clear()
     return {"a": aftersales, "kernel": kernel, "inv": inv,
-            "customer": cid, "other": other, "ref": req["requestId"]}
+            "customer": cid, "other": other, "ref": req["requestId"],
+            "order_ref": order["order_ref"]}
 
 
 def test_happy_path_and_audit(env):
@@ -116,8 +124,7 @@ def test_happy_path_and_audit(env):
     out = a.accept(ref, by="se:s1")
     assert out["status"] == "accepted"
     a.start_processing(ref, by="se:s1")
-    env["inv"].docs["IR-1"] = {"ref": "IR-1", "kind": "receipt",
-                               "status": "confirmed"}
+    env["inv"].docs["IR-1"] = _receipt_doc("IR-1", env["order_ref"])
     done = a.complete(ref, "IR-1", by="se:s1")
     assert done["status"] == "completed"
     assert done["settlement_ref"] == "IR-1"
@@ -141,8 +148,7 @@ def test_transition_order_is_enforced(env):
         a.complete(ref, "IR-1")  # 未进入处置中不能完成
     assert ei.value.code == "WORKFLOW_STATE"
     a.start_processing(ref)
-    env["inv"].docs["IR-1"] = {"ref": "IR-1", "kind": "receipt",
-                               "status": "confirmed"}
+    env["inv"].docs["IR-1"] = _receipt_doc("IR-1", env["order_ref"])
     a.complete(ref, "IR-1")
     with pytest.raises(TemplateError) as ei:
         a.reject(ref, "已完成后不能再驳回")
@@ -191,6 +197,52 @@ def test_complete_requires_confirmed_matching_inventory(env):
         a.complete(ref, "IO-1")  # 退货必须是入库单
     assert ei.value.code == "INVALID_ARGUMENT"
     assert a.aftersale_of(env["customer"], ref)["status"] == "processing"
+
+
+def test_complete_checks_line_sku(env):
+    """申请 P001×2，用 P999×100 的已确认入库单不能结退货。"""
+    a, ref, inv = env["a"], env["ref"], env["inv"]
+    a.accept(ref)
+    a.start_processing(ref)
+    inv.docs["IR-X"] = _receipt_doc("IR-X", env["order_ref"],
+                                   sku="P999", qty="100")
+    with pytest.raises(TemplateError) as ei:
+        a.complete(ref, "IR-X")
+    assert ei.value.code == "INVALID_ARGUMENT"
+    assert "P001" in ei.value.message or "SKU" in ei.value.message
+    assert a.aftersale_of(env["customer"], ref)["status"] == "processing"
+
+
+def test_complete_checks_line_quantity(env):
+    """申请 P001×2，用 P001×1 的入库单不能结退货。"""
+    a, ref, inv = env["a"], env["ref"], env["inv"]
+    a.accept(ref)
+    a.start_processing(ref)
+    inv.docs["IR-X"] = _receipt_doc("IR-X", env["order_ref"], qty="1")
+    with pytest.raises(TemplateError) as ei:
+        a.complete(ref, "IR-X")
+    assert ei.value.code == "INVALID_ARGUMENT"
+    assert "数量" in ei.value.message
+
+
+def test_complete_checks_order_link(env):
+    """同 SKU 同数量但关联别的订单的入库单不能结本单退货。"""
+    a, ref, inv = env["a"], env["ref"], env["inv"]
+    a.accept(ref)
+    a.start_processing(ref)
+    inv.docs["IR-X"] = _receipt_doc("IR-X", "OTHER-ORDER")
+    with pytest.raises(TemplateError) as ei:
+        a.complete(ref, "IR-X")
+    assert ei.value.code == "INVALID_ARGUMENT"
+    assert "关联" in ei.value.message or "订单" in ei.value.message
+
+
+def test_complete_accepts_matching_lines(env):
+    a, ref, inv = env["a"], env["ref"], env["inv"]
+    a.accept(ref)
+    a.start_processing(ref)
+    inv.docs["IR-1"] = _receipt_doc("IR-1", env["order_ref"])
+    assert a.complete(ref, "IR-1")["status"] == "completed"
 
 
 def test_request_and_accept_have_zero_inventory_side_effects(env):

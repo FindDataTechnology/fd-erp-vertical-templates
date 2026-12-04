@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 
@@ -968,6 +969,30 @@ def test_payment_received_then_confirm(retail_board):
     confirmed = board.confirm_order(out["request_id"])
     assert confirmed["status"] == "confirmed"
     assert confirmed["handoff_ref"]
+
+
+def test_same_amount_split_payments_with_distinct_proofs(retail_board):
+    """同额两笔不同凭据的到账都必须落账（缺省键含 proof_ref）。"""
+    board, _k, _m = retail_board
+    out = board.accept_prepaid_order(
+        [{"product_code": "P001", "qty": 2}], DAY, channel=CHANNEL, ship_to=SHIP)
+    first = board.record_payment_received(
+        out["order_ref"], amount="100", proof_ref="wx-1")
+    second = board.record_payment_received(
+        out["order_ref"], amount="100", proof_ref="ali-1")
+    assert first["duplicate"] is False
+    assert second["duplicate"] is False
+    payments = [e for e in board._events()
+                if e.get("record") == "payment_received"]
+    assert len(payments) == 2
+    assert sum(Decimal(str((e.get("payload") or {}).get("amount")))
+               for e in payments) == Decimal("200")
+    # 同凭据重放仍幂等
+    again = board.record_payment_received(
+        out["order_ref"], amount="100", proof_ref="wx-1")
+    assert again["duplicate"] is True
+    assert len([e for e in board._events()
+                if e.get("record") == "payment_received"]) == 2
 
 
 def test_payment_received_requires_proof_ref(retail_board):
