@@ -43,6 +43,59 @@ def test_store_isolation(book):
         book.assign("S2", "E1", "2026-11-30", s1)  # 班次不属于 S2
 
 
+# ---- fix-labor-revise-conflict：revise 必须重跑 assign 的完整校验链 ----
+
+def test_revise_to_overlapping_shift_is_rejected(book):
+    late = _shift(book, name="晚班", start="17:00", end="22:00")
+    other = _shift(book, name="另一晚班", start="17:00", end="22:00")
+    morning = _shift(book, name="早班", start="09:00", end="17:00")
+    row = book.assign("S1", "E1", "2026-11-30", morning)
+    book.assign("S1", "E1", "2026-12-01", late)
+    with pytest.raises(TemplateError) as ei:
+        book.revise(row["ref"], {"shift_ref": other, "date": "2026-12-01"})
+    assert "冲突" in ei.value.message
+
+
+def test_revise_to_other_store_shift_is_rejected(book):
+    s1 = _shift(book, store="S1")
+    s2 = _shift(book, store="S2", name="S2 早班")
+    row = book.assign("S1", "E1", "2026-11-30", s1)
+    with pytest.raises(TemplateError) as ei:
+        book.revise(row["ref"], {"shift_ref": s2})
+    assert "不属于门店" in ei.value.message
+
+
+def test_revise_to_invalid_date_is_rejected(book):
+    s1 = _shift(book)
+    row = book.assign("S1", "E1", "2026-11-30", s1)
+    with pytest.raises(TemplateError):
+        book.revise(row["ref"], {"date": "2026-11-30T00:00:00"})
+
+
+def test_revise_unknown_field_is_rejected(book):
+    s1 = _shift(book)
+    row = book.assign("S1", "E1", "2026-11-30", s1)
+    with pytest.raises(TemplateError):
+        book.revise(row["ref"], {"date": "2026-12-01", "boss": "yes"})
+
+
+def test_revise_valid_change_without_conflict_succeeds(book):
+    morning = _shift(book, name="早班", start="09:00", end="17:00")
+    late = _shift(book, name="晚班", start="17:00", end="22:00")
+    row = book.assign("S1", "E1", "2026-11-30", morning)
+    out = book.revise(row["ref"], {"shift_ref": late}, by="mgr")
+    assert out["payload"]["shift_ref"] == late
+    assert len(book.roster("S1")) == 1
+
+
+def test_revise_voided_row_is_rejected(book):
+    s1 = _shift(book)
+    row = book.assign("S1", "E1", "2026-11-30", s1)
+    book.void(row["ref"], "请假")
+    with pytest.raises(TemplateError):
+        book.revise(row["ref"], {"date": "2026-12-01"})
+
+
 def test_revision_and_void_leave_trace(book):
     s1 = _shift(book)
     s2 = book.create_shift("S1", "晚班", "17:00", "22:00")["ref"]

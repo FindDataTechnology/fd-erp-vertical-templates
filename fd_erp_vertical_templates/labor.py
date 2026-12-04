@@ -124,13 +124,9 @@ class LaborBook:
         end_abs = base + end + (1440 if shift["payload"].get("cross_day") else 0)
         return start_abs, end_abs
 
-    def assign(self, store: str, staff: str, day: str, shift_ref: str, *,
-               by: str = "ops") -> dict[str, Any]:
-        store = str(store or "").strip()
-        staff = str(staff or "").strip()
-        if not store or not staff:
-            raise TemplateError("INVALID_ARGUMENT", "排班须有门店 store 与员工 staff")
-        day = _day(day, "排班日期")
+    def _validate_assignment(self, store: str, staff: str, day: str, shift_ref: str,
+                             *, exclude_ref: str | None = None) -> None:
+        """assign 与 revise 共用：归属 + 时段重叠 + 跨店校验。"""
         shift = self._require("shift", shift_ref)
         if shift["payload"].get("store") != store:
             raise TemplateError("INVALID_ARGUMENT",
@@ -141,6 +137,8 @@ class LaborBook:
         window_from = (d0 - timedelta(days=1)).isoformat()
         window_to = (d0 + timedelta(days=1)).isoformat()
         for existing in self.roster(store, date_from=window_from, date_to=window_to):
+            if exclude_ref and existing["ref"] == exclude_ref:
+                continue
             p = existing["payload"]
             if p.get("staff") != staff:
                 continue
@@ -151,6 +149,15 @@ class LaborBook:
                     "INVALID_ARGUMENT",
                     f"排班冲突：{staff} 在 {day} 已有 {existing['ref']}"
                     f"（{p['shift_ref']}），与本次时间重叠")
+
+    def assign(self, store: str, staff: str, day: str, shift_ref: str, *,
+               by: str = "ops") -> dict[str, Any]:
+        store = str(store or "").strip()
+        staff = str(staff or "").strip()
+        if not store or not staff:
+            raise TemplateError("INVALID_ARGUMENT", "排班须有门店 store 与员工 staff")
+        day = _day(day, "排班日期")
+        self._validate_assignment(store, staff, day, shift_ref)
         data = {"store": store, "staff": staff, "date": day, "shift_ref": shift_ref}
         ref = self._next_ref("roster", "RST")
         self._append({"record": "roster", "kind": "roster", "ref": ref,
@@ -189,8 +196,20 @@ class LaborBook:
         patch = dict(changes or {})
         if not patch:
             raise TemplateError("INVALID_ARGUMENT", "调整须至少给一个字段")
-        if "shift_ref" in patch:
-            self._require("shift", str(patch["shift_ref"]))
+        allowed = {"store", "staff", "date", "shift_ref"}
+        unknown = set(patch) - allowed
+        if unknown:
+            raise TemplateError("INVALID_ARGUMENT",
+                                f"调整字段非法：{sorted(unknown)}")
+        merged = dict(row["payload"])
+        merged.update({k: v for k, v in patch.items() if k in allowed})
+        store = str(merged.get("store") or "").strip()
+        staff = str(merged.get("staff") or "").strip()
+        if not store or not staff:
+            raise TemplateError("INVALID_ARGUMENT", "排班须有门店 store 与员工 staff")
+        day = _day(merged.get("date"), "排班日期")
+        self._validate_assignment(store, staff, day, str(merged["shift_ref"]),
+                                  exclude_ref=ref)
         self._append({"record": "roster", "kind": "roster", "ref": ref,
                       "event": "revised", "payload": patch,
                       "at": _now(), "by": str(by)})
