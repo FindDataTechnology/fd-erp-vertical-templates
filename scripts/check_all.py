@@ -46,6 +46,8 @@ GATES: tuple[Gate, ...] = (
          "矩阵 ↔ 产物 ↔ 对外文档锚点"),
     Gate("派生资产同步", ("scripts/gen_capability_artifacts.py", "--check"),
          "矩阵改了没重生成即红"),
+    Gate("readiness注入同步", ("scripts/gen_connector_readiness.py", "--check"),
+         "能力矩阵 readiness 与 connector-status 同步"),
     # 矩阵的凭据（evidence ref）本身出过事：三条跨仓 ref 里两条指向无关代码，因为
     # 行号锚随编辑漂移而没人核。这道门禁行号锚、验符号真实存在。
     Gate("凭据可核", ("scripts/check_evidence_refs.py",),
@@ -66,6 +68,8 @@ GATES: tuple[Gate, ...] = (
          "未发布不得进试用列表"),
     Gate("对接三态", ("scripts/build_connector_status.py", "--check"),
          "catalog / executor_tests / live 与派生文件一致"),
+    Gate("连接器健康检查", ("scripts/check_connector_readiness.py",),
+         "声明连接器与台账一致；未接通如实 ready=false"),
     Gate("对外声明", ("scripts/claim_gate.py", "check"),
          "能力声明不得越界（对方线，只读调用）"),
     # 501 归属：每条如实 501 恰好一个依赖包，依赖解除仍 501 / 包陈旧 / 未归属三种都判红。

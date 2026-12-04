@@ -65,10 +65,12 @@ python3 -m fd_erp_vertical_templates.cli capability-check --template templates/c
 python3 -m fd_erp_vertical_templates.cli release-check --template templates/crossborder --ledger releases/ledger.jsonl
 python3 -m fd_erp_vertical_templates.cli publish-notes                                      # 三处注记 ↔ 发布记录
 python3 scripts/gen_capability_artifacts.py --check        # 矩阵改了没重生成即红
+python3 scripts/gen_connector_readiness.py --check       # 能力矩阵 readiness 与 connector-status 同步
 python3 scripts/check_evidence_refs.py                     # 凭据：禁行号锚，符号须真实存在
 python3 scripts/entry_matrix.py --check                    # 未发布入口不得进试用列表
 python3 scripts/market_submission.py --check               # 四语齐全 + tags 同长 + 版本新鲜
 python3 scripts/build_connector_status.py --check          # 对接三态证据链与派生文件一致
+python3 scripts/check_connector_readiness.py               # 声明连接器与台账一致；未接通如实 ready=false
 python3 scripts/claim_gate.py check                        # 对外声明不得越界（另一线，只读调用）
 python3 ../fd-erp/tools/check_blocked_endpoints.py         # 501 归属：未归属/依赖已解除仍 501/包陈旧
 python3 ../fd-erp/tools/check_hardcoded_counts.py          # 对外材料手写计数（路由/工具/模板）
