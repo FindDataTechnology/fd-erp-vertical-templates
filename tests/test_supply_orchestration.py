@@ -344,6 +344,14 @@ def test_order_accept_confirm_handoff_and_cancel(tmp_path, order_board):
     assert "客户改单" in (kernel.release_calls[0]["reason"] or "")
 
 
+def test_order_base_unit_still_priced_one_to_one(order_board):
+    """基本单位下单不受换算影响：1 件 = 100，信用 150 放行。"""
+    board, kernel, ids = order_board
+    out = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 1, "unit": "件"}], DAY)
+    assert out["accepted"] is True and out["amount_total"] == "100"
+
+
 def test_order_box_unit_priced_in_base_unit_and_credit_gate(order_board):
     """1 箱 = 24 件（rate 24）⇒ 总价 2400；信用 150 必须拒单（旧实现按 100 放行）。"""
     board, kernel, ids = order_board
