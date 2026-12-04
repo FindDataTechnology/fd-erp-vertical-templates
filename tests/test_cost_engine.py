@@ -43,13 +43,22 @@ class _StubKernel:
                 "data": rows[:limit]}
 
 
-def _ev(eid, kind, qty, *, cost=None, lot=None, when=DAY, sku="P-1", status="accepted"):
-    payload = {"sku": sku, "quantity": str(qty), "unit": "件", "warehouse": WH}
+def _ev(eid, kind, qty, *, cost=None, lot=None, when=DAY, sku="P-1", status="accepted",
+        wh=WH, move=None, transfer_ref=None, transfer_line=None, reason=None):
+    payload = {"sku": sku, "quantity": str(qty), "unit": "件", "warehouse": wh}
     if lot is not None:
         payload["lot"] = lot
     if cost is not None:
         payload["cost"] = str(cost)
         payload["currency"] = "CNY"
+    if move is not None:
+        payload["move"] = move
+    if transfer_ref is not None:
+        payload["transfer_ref"] = transfer_ref
+    if transfer_line is not None:
+        payload["transfer_line"] = transfer_line
+    if reason is not None:
+        payload["reason"] = reason
     return {"id": eid, "event_type": kind, "status": status,
             "occurred_at": when, "payload": payload}
 
@@ -451,3 +460,95 @@ def test_insufficient_layers_reports_the_real_available_quantity(tmp_path):
     assert ei.value.detail["available"] == "6.000000"     # 10 − 4，不是 0
     assert ei.value.detail["requested"] == "999.000000"
     assert "6.000000" in ei.value.message
+
+
+# ---- 6) 调拨不计 COGS、目的仓继承成本 ----
+
+def _transfer_events(dest_wh="B", *, src_qty=100, src_cost=10):
+    return [_ev(1, "goods_received", src_qty, cost=src_cost, wh=WH),
+            _ev(2, "goods_issued", src_qty, wh=WH, move="internal",
+                transfer_ref="IT-1", transfer_line=1),
+            _ev(3, "goods_received", src_qty, wh=dest_wh, move="internal",
+                transfer_ref="IT-1", transfer_line=1)]
+
+
+def test_transfer_does_not_inflate_cogs_and_dest_gets_the_cost(tmp_path):
+    """A 100@10 调 B：本期 COGS 不含 1000，B 结存 100/1000（旧实现 COGS +1000、B 无成本）。"""
+    eng = _engine(tmp_path, _transfer_events())
+    snap = eng.replay()
+    assert snap["issues"] == []                      # 内部移库不是销售出库
+    assert [t["side"] for t in snap["transfers"]] == ["out", "in"]
+    closing = {(c["warehouse"], c["sku"]): c for c in snap["closing"]}
+    assert (WH, "P-1") not in closing                # 源仓已清空
+    dest = closing[("B", "P-1")]
+    assert dest["qty"] == "100.000000" and dest["value"] == "1000.000000"
+    assert dest["basis"] == "actual"
+    preview = eng.post_cogs("2026-11", preview=True)
+    assert preview["total"] == "0.000000" and preview["issues"] == 0
+
+
+def test_selling_after_transfer_uses_the_inherited_cost(tmp_path):
+    events = _transfer_events() + [_ev(4, "goods_issued", 50, wh="B")]
+    snap = _engine(tmp_path, events).replay()
+    assert snap["issues"][0]["cost"] == "500.000000"   # 50 × 10，不是未知/旧价
+
+
+def test_transfer_preserves_source_layers_under_fifo(tmp_path):
+    """源仓两批不同成本调入：目的仓按实际耗层分层，金额守恒。"""
+    events = [_ev(1, "goods_received", 60, cost=10, wh=WH),
+              _ev(2, "goods_received", 40, cost=20, wh=WH),
+              _ev(3, "goods_issued", 100, wh=WH, move="internal",
+                  transfer_ref="IT-2", transfer_line=1),
+              _ev(4, "goods_received", 100, wh="B", move="internal",
+                  transfer_ref="IT-2", transfer_line=1)]
+    snap = _engine(tmp_path, events, cost_method="fifo").replay()
+    dest = next(c for c in snap["closing"] if c["warehouse"] == "B")
+    assert dest["qty"] == "100.000000" and dest["value"] == "1400.000000"
+    layers = snap["pools"]["P-1|B|__unknown__"]
+    assert [l["unitCost"] for l in layers] == ["10.000000", "20.000000"]
+
+
+def test_transfer_without_source_cost_is_a_gap_not_zero(tmp_path):
+    events = [_ev(1, "goods_received", 10, cost=None, wh=WH),
+              _ev(2, "goods_issued", 10, wh=WH, move="internal",
+                  transfer_ref="IT-3", transfer_line=1),
+              _ev(3, "goods_received", 10, wh="B", move="internal",
+                  transfer_ref="IT-3", transfer_line=1)]
+    snap = _engine(tmp_path, events).replay()
+    dest = next(c for c in snap["closing"] if c["warehouse"] == "B")
+    assert dest["qty"] == "10.000000" and dest["value"] is None
+    assert any(g["reason"] in ("cost_unknown", "transfer_source_missing")
+               for g in snap["gaps"])
+
+
+# ---- 7) 盘点差异纳入成本重放 ----
+
+def test_stocktake_loss_leaves_quantity_and_value_consistent(tmp_path):
+    """100@10 盘亏到 90：结存 90/900，损耗 100 单列（旧实现仍 100/1000）。"""
+    events = [_ev(1, "goods_received", 100, cost=10),
+              _ev(2, "goods_adjusted", -10, reason="stocktake_loss")]
+    snap = _engine(tmp_path, events).replay()
+    assert snap["closing"][0]["qty"] == "90.000000"
+    assert snap["closing"][0]["value"] == "900.000000"
+    assert snap["adjustments"][0]["kind"] == "loss"
+    assert snap["adjustments"][0]["cost"] == "100.000000"
+    assert snap["issues"] == []                       # 盘亏不冒充销售出库
+
+
+def test_stocktake_gain_with_cost_adds_a_costed_layer(tmp_path):
+    events = [_ev(1, "goods_received", 100, cost=10),
+              _ev(2, "goods_adjusted", 10, cost=10, reason="stocktake_gain")]
+    snap = _engine(tmp_path, events).replay()
+    assert snap["closing"][0]["qty"] == "110.000000"
+    assert snap["closing"][0]["value"] == "1100.000000"
+
+
+def test_stocktake_gain_without_cost_does_not_dilute_unit_cost(tmp_path):
+    events = [_ev(1, "goods_received", 100, cost=10),
+              _ev(2, "goods_adjusted", 10, reason="stocktake_gain")]
+    snap = _engine(tmp_path, events).replay()
+    closing = snap["closing"][0]
+    assert closing["qty"] == "110.000000"
+    assert closing["value"] is None                   # 不按 0 补、不摊成 9.09
+    assert any(g["reason"] in ("adjustment_cost_unknown", "cost_unknown")
+               for g in snap["gaps"])

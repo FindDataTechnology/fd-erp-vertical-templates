@@ -371,3 +371,41 @@ def test_posting_a_red_letter_with_a_different_amount_is_refused(tmp_path):
     with pytest.raises(TemplateError) as ei:
         book.post_red("B-R1", "R-1", "100", booked_on="2026-11-20")
     assert "不一致" in ei.value.message
+
+
+# ---- 8) 抵扣按认证期归期（跨期认证）----
+
+def test_cross_period_certification_lands_in_the_certification_period(tmp_path):
+    """12-31 开票、次年 1-05 认证：1 月可抵 13，12 月不再挂可抵/待认证。"""
+    book = _book(tmp_path)
+    book.register("purchase", "vat-special", "X-1", "100", rate="13",
+                  issued_on="2026-12-31")
+    before = book.deduction("2026-12")["tiers"]
+    assert before[TIER_PENDING]["tax"] == "13.00"
+    book.certify("X-1", certified_on="2027-01-05", by="cfo")
+
+    dec = book.deduction("2026-12")["tiers"]
+    assert dec[TIER_DEDUCTIBLE]["tax"] == "0.00"
+    assert dec[TIER_PENDING]["tax"] == "0.00"
+    jan = book.deduction("2027-01")
+    assert jan["tiers"][TIER_DEDUCTIBLE]["tax"] == "13.00"
+    row = jan["tiers"][TIER_DEDUCTIBLE]["invoices"][0]
+    assert row["issuedPeriod"] == "2026-12"            # 票面月份仍可见
+
+
+def test_reconcile_uses_the_same_certification_period_as_the_book(tmp_path):
+    """账上进项记在认证期 ⇒ 与按认证期归集的发票同口径，勾稽为平。"""
+    ledger = {"account_code": "2221.01.02", "direction": "debit", "amount": "13",
+              "amount_base": "13", "booked_on": "2027-01-06",
+              "txn_id": "t-post", "line_no": 1}
+    kernel = _StubKernel([ledger])
+    book = _book(tmp_path, kernel)
+    book.register("purchase", "vat-special", "X-2", "100", rate="13",
+                  issued_on="2026-12-31")
+    book.certify("X-2", certified_on="2027-01-05", by="cfo")
+    out = book.reconcile("2027-01")
+    assert out["invoiceInputVat"] == "13.00"
+    assert out["consistent"] is True and out["difference"] == "0.00"
+    # 12 月账上没有进项，发票也不该归到 12 月
+    dec = book.reconcile("2026-12")
+    assert dec["invoiceInputVat"] == "0.00" and dec["consistent"] is True

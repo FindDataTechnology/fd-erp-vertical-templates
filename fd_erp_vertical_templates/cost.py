@@ -45,6 +45,8 @@ GAP_MESSAGES = {
     "cost_missing": "入库无成本且口径为 reject——该批标记成本未知，消耗它的出库会被拒",
     "last_cost_unavailable": "口径为 last-cost 但该商品此前没有已知成本",
     "standard_cost_missing": "口径为 standard 但该商品未登记标准成本——拒绝而非猜",
+    "adjustment_cost_unknown": "盘盈无成本依据——不补 0、不摊薄单价",
+    "transfer_source_missing": "调拨目的仓入库找不到源仓出库事实——继承不到成本",
 }
 
 
@@ -150,8 +152,12 @@ class CostEngine:
         pools: dict[tuple[str, str, str], list[_Layer]] = {}
         receipts: list[dict[str, Any]] = []
         issues: list[dict[str, Any]] = []
+        transfers: list[dict[str, Any]] = []
+        adjustments: list[dict[str, Any]] = []
         gaps: list[dict[str, Any]] = []
         last_cost: dict[str, Decimal] = {}
+        #: 调拨源仓出库的耗层结果，等同一 transfer_ref+行号的目的仓入库来继承。
+        pending_transfer: dict[tuple[str, str], tuple[list[dict[str, Any]], str | None]] = {}
 
         for ev in self._events(until_event_id=until_event_id):
             payload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
@@ -163,8 +169,102 @@ class CostEngine:
             qty = _dec(payload.get("quantity"), f"事件 {ev.get('id')} 数量")
             when = str(ev.get("occurred_at") or "")
             key = (sku, wh, lot)
+            event_type = ev.get("event_type")
+            move = str(payload.get("move") or "")
+            tref = str(payload.get("transfer_ref") or "")
+            tkey = (tref, str(payload.get("transfer_line") or ""))
 
-            if ev.get("event_type") == "goods_received":
+            if event_type == "goods_adjusted":
+                # 盘点差异也是数量事实：盘亏按口径耗层并单列损耗，盘盈有成本依据才建层。
+                if qty < 0:
+                    cost, consumed, gap = self._consume(
+                        pools.setdefault(key, []), -qty, method)
+                    adjustments.append({
+                        "eventId": ev.get("id"), "sku": sku, "warehouse": wh,
+                        "lot": lot, "kind": "loss", "qty": _fmt(-qty),
+                        "cost": None if cost is None else _fmt(cost),
+                        "unitCost": None if cost is None else _fmt(cost / -qty),
+                        "layers": consumed, "reason": payload.get("reason") or gap,
+                        "occurredAt": when})
+                    if gap:
+                        gaps.append({"eventId": ev.get("id"), "sku": sku,
+                                     "warehouse": wh, "lot": lot, "reason": gap})
+                elif qty > 0:
+                    raw = payload.get("cost")
+                    if raw not in (None, ""):
+                        unit_cost, basis = _dec(raw, f"事件 {ev.get('id')} 成本"), "actual"
+                    else:
+                        unit_cost, basis = None, "unknown"
+                        gaps.append({"eventId": ev.get("id"), "sku": sku,
+                                     "warehouse": wh, "lot": lot,
+                                     "reason": "adjustment_cost_unknown"})
+                    self._add_receipt(pools.setdefault(key, []), qty, unit_cost, basis,
+                                      int(ev["id"]), when, method, ev, sku, gaps)
+                    adjustments.append({
+                        "eventId": ev.get("id"), "sku": sku, "warehouse": wh,
+                        "lot": lot, "kind": "gain", "qty": _fmt(qty),
+                        "cost": None if unit_cost is None else _fmt(qty * unit_cost),
+                        "unitCost": None if unit_cost is None else _fmt(unit_cost),
+                        "layers": [], "reason": payload.get("reason"),
+                        "occurredAt": when})
+                continue
+
+            if event_type == "goods_received":
+                if move == "internal" and tref:
+                    consumed, gap = pending_transfer.pop(
+                        tkey, ([], "transfer_source_missing"))
+                    unit_cost: Decimal | None = None
+                    basis = "actual"
+                    if consumed:
+                        known = True
+                        total = Decimal(0)
+                        for piece in consumed:
+                            piece_qty = _dec(piece["qty"], "调拨层数量")
+                            piece_cost = (None if piece["unitCost"] is None
+                                          else _dec(piece["unitCost"], "调拨层单价"))
+                            if piece_cost is None:
+                                known = False
+                            else:
+                                total += piece_qty * piece_cost
+                            if piece["basis"] != "actual":
+                                basis = "estimated"
+                            self._add_receipt(
+                                pools.setdefault(key, []), piece_qty, piece_cost,
+                                piece["basis"], int(ev["id"]), when, method,
+                                ev, sku, gaps)
+                        if known and not gap and qty > 0:
+                            unit_cost = total / qty
+                        else:
+                            basis, unit_cost = "unknown", None
+                        covered = sum((_dec(p["qty"], "调拨层数量") for p in consumed),
+                                      Decimal(0))
+                        if covered < qty:  # 源仓层不足：余量记未知，数量不丢
+                            self._add_receipt(pools.setdefault(key, []),
+                                              qty - covered, None, "unknown",
+                                              int(ev["id"]), when, method,
+                                              ev, sku, gaps)
+                    else:
+                        basis = "unknown"
+                        self._add_receipt(pools.setdefault(key, []), qty, None,
+                                          "unknown", int(ev["id"]), when,
+                                          method, ev, sku, gaps)
+                    receipts.append({"eventId": ev.get("id"), "sku": sku,
+                                     "warehouse": wh, "lot": lot, "qty": _fmt(qty),
+                                     "unitCost": None if unit_cost is None
+                                     else _fmt(unit_cost),
+                                     "value": None if unit_cost is None
+                                     else _fmt(qty * unit_cost),
+                                     "basis": basis, "occurredAt": when})
+                    transfers.append({"eventId": ev.get("id"), "side": "in",
+                                      "sku": sku, "warehouse": wh, "lot": lot,
+                                      "qty": _fmt(qty),
+                                      "cost": None if unit_cost is None
+                                      else _fmt(qty * unit_cost),
+                                      "reason": gap, "occurredAt": when})
+                    if gap:
+                        gaps.append({"eventId": ev.get("id"), "sku": sku,
+                                     "warehouse": wh, "lot": lot, "reason": gap})
+                    continue
                 unit_cost, basis = self._receipt_cost(
                     ev, payload, sku, provisional, last_cost, gaps)
                 if unit_cost is not None:
@@ -179,22 +279,38 @@ class CostEngine:
                                   int(ev["id"]), when, method, ev, sku, gaps)
                 continue
 
-            if ev.get("event_type") != "goods_issued":
+            if event_type != "goods_issued":
                 continue
             if method == "batch-actual" and lot == UNKNOWN:
                 gaps.append({"eventId": ev.get("id"), "sku": sku, "warehouse": wh,
                              "reason": "batch_unknown"})
-                issues.append({"eventId": ev.get("id"), "sku": sku, "warehouse": wh,
-                               "lot": lot, "qty": _fmt(qty), "occurredAt": when,
-                               "cost": None, "unitCost": None, "layers": [],
-                               "reason": "batch_unknown"})
+                if move == "internal" and tref:
+                    pending_transfer[tkey] = ([], "batch_unknown")
+                    transfers.append({"eventId": ev.get("id"), "side": "out",
+                                      "sku": sku, "warehouse": wh, "lot": lot,
+                                      "qty": _fmt(qty), "cost": None,
+                                      "reason": "batch_unknown", "occurredAt": when})
+                else:
+                    issues.append({"eventId": ev.get("id"), "sku": sku, "warehouse": wh,
+                                   "lot": lot, "qty": _fmt(qty), "occurredAt": when,
+                                   "cost": None, "unitCost": None, "layers": [],
+                                   "reason": "batch_unknown"})
                 continue
             cost, consumed, gap = self._consume(pools.setdefault(key, []), qty, method)
-            issues.append({"eventId": ev.get("id"), "sku": sku, "warehouse": wh,
-                           "lot": lot, "qty": _fmt(qty), "occurredAt": when,
-                           "cost": None if cost is None else _fmt(cost),
-                           "unitCost": None if cost is None else _fmt(cost / qty),
-                           "layers": consumed, "reason": gap})
+            if move == "internal" and tref:
+                # 内部移库不是销售：源仓出库只耗层并把成本交给目的仓，不进 issues/COGS。
+                pending_transfer[tkey] = (consumed, gap)
+                transfers.append({"eventId": ev.get("id"), "side": "out",
+                                  "sku": sku, "warehouse": wh, "lot": lot,
+                                  "qty": _fmt(qty),
+                                  "cost": None if cost is None else _fmt(cost),
+                                  "reason": gap, "occurredAt": when})
+            else:
+                issues.append({"eventId": ev.get("id"), "sku": sku, "warehouse": wh,
+                               "lot": lot, "qty": _fmt(qty), "occurredAt": when,
+                               "cost": None if cost is None else _fmt(cost),
+                               "unitCost": None if cost is None else _fmt(cost / qty),
+                               "layers": consumed, "reason": gap})
             if gap:
                 gaps.append({"eventId": ev.get("id"), "sku": sku, "warehouse": wh,
                              "lot": lot, "reason": gap})
@@ -217,7 +333,8 @@ class CostEngine:
         closing.sort(key=lambda r: (r["sku"], r["warehouse"], r["lot"]))
         return {"method": method, "provisionalBasis": provisional,
                 "untilEventId": until_event_id, "receipts": receipts,
-                "issues": issues, "closing": closing,
+                "issues": issues, "transfers": transfers,
+                "adjustments": adjustments, "closing": closing,
                 "gaps": [{**g, "message": GAP_MESSAGES.get(str(g["reason"]), "")}
                          for g in gaps],
                 "pools": {f"{k[0]}|{k[1]}|{k[2]}": [l.as_dict() for l in v]
@@ -252,7 +369,7 @@ class CostEngine:
 
     def _events(self, *, until_event_id: int | None) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
-        for event_type in ("goods_received", "goods_issued"):
+        for event_type in ("goods_received", "goods_issued", "goods_adjusted"):
             after = 0
             seen = 0
             total: int | None = None
