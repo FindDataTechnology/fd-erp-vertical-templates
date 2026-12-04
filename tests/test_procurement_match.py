@@ -41,3 +41,75 @@ def test_unexpected_line_and_price_unavailable():
                for d in out["diffs"])
     assert out["summary"]["price_unavailable"] == 1
     assert not any(d["kind"] == "price" for d in out["diffs"])
+
+
+# ---- change fix-procurement-three-way-extended-amount：多行同 SKU ----
+
+def test_multiline_same_sku_reports_amount_diff():
+    """PO 10×5 vs 发票 5×6+5×5：多付 5 必须报差价。"""
+    po = [{"product_code": "P1", "qty": "10", "unit_price": "5"}]
+    recv = [{"product_code": "P1", "qty": "10"}]
+    inv = [{"product_code": "P1", "qty": "5", "unit_price": "6"},
+           {"product_code": "P1", "qty": "5", "unit_price": "5"}]
+    out = three_way_match(po, recv, inv)
+    price = [d for d in out["diffs"] if d["kind"] == "price"]
+    assert len(price) == 1, out["diffs"]
+    assert price[0]["delta"] == "5"
+    line = out["lines"][0]
+    assert line["po_amount"] == "50"
+    assert line["invoice_amount"] == "55"
+
+
+def test_multiline_conclusion_is_order_independent():
+    po = [{"product_code": "P1", "qty": "10", "unit_price": "5"}]
+    recv = [{"product_code": "P1", "qty": "10"}]
+    a = [{"product_code": "P1", "qty": "5", "unit_price": "6"},
+         {"product_code": "P1", "qty": "5", "unit_price": "5"}]
+    b = list(reversed(a))
+    out_a = three_way_match(po, recv, a)
+    out_b = three_way_match(po, recv, b)
+    assert [d["kind"] for d in out_a["diffs"]] == [d["kind"] for d in out_b["diffs"]]
+    assert out_a["summary"]["diff_count"] == out_b["summary"]["diff_count"] == 1
+
+
+def test_multiline_po_vs_flat_invoice_reports_diff():
+    """PO 5×5+5×6=55 vs 发票 10×6=60。"""
+    po = [{"product_code": "P1", "qty": "5", "unit_price": "5"},
+          {"product_code": "P1", "qty": "5", "unit_price": "6"}]
+    recv = [{"product_code": "P1", "qty": "10"}]
+    inv = [{"product_code": "P1", "qty": "10", "unit_price": "6"}]
+    out = three_way_match(po, recv, inv)
+    assert any(d["kind"] == "price" for d in out["diffs"])
+
+
+def test_multiline_identical_has_no_diff():
+    po = [{"product_code": "P1", "qty": "5", "unit_price": "5"},
+          {"product_code": "P1", "qty": "5", "unit_price": "6"}]
+    recv = [{"product_code": "P1", "qty": "10"}]
+    inv = [{"product_code": "P1", "qty": "5", "unit_price": "6"},
+           {"product_code": "P1", "qty": "5", "unit_price": "5"}]
+    out = three_way_match(po, recv, inv)
+    assert out["diffs"] == []
+
+
+def test_amount_tolerance_is_respected_and_echoed():
+    po = [{"product_code": "P1", "qty": "10", "unit_price": "5"}]
+    recv = [{"product_code": "P1", "qty": "10"}]
+    inv = [{"product_code": "P1", "qty": "10", "unit_price": "5.01"}]
+    loose = three_way_match(po, recv, inv, amount_tolerance="0.5")
+    assert loose["diffs"] == []
+    assert loose["summary"]["amount_tolerance"] == "0.5"
+    tight = three_way_match(po, recv, inv, amount_tolerance="0.05")
+    assert any(d["kind"] == "price" for d in tight["diffs"])
+    assert tight["summary"]["amount_tolerance"] == "0.05"
+
+
+def test_qty_difference_at_same_price_is_not_reported_as_price_diff():
+    """数量多收但单价相同：只报数量，不额外报价差。"""
+    po = [{"product_code": "P1", "qty": "10", "unit_price": "5"}]
+    recv = [{"product_code": "P1", "qty": "12"}]
+    inv = [{"product_code": "P1", "qty": "12", "unit_price": "5"}]
+    out = three_way_match(po, recv, inv)
+    kinds = {d["kind"] for d in out["diffs"]}
+    assert "quantity" in kinds
+    assert "price" not in kinds

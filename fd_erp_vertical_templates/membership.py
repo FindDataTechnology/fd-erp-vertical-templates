@@ -10,10 +10,13 @@
 """
 from __future__ import annotations
 
+import fcntl
+import os
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .errors import TemplateError
 from .eventlog import EventLog
@@ -60,6 +63,30 @@ class MembershipBook:
         self._kernel = kernel
         self._base = base_currency
         self._log = EventLog(Path(data_dir) / f"membership-{tenant_id}.jsonl")
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """储值读改写（查重/编号/非负检查/append/proposal）整段持租户锁。
+
+        照 stock/coupons 的同款 fcntl(+可选 Redis)：无锁时两笔并发各自读到同一
+        余额、同一编号就会超扣/撞号。shortcut: flock 只在本机/单副本 PVC 上跨进程
+        有效；多副本需共享锁（与 stock/coupons 的同一已知限制）。
+        """
+        host = os.environ.get("REDIS_HOST")
+        if host:
+            from .stock import _RedisLock
+            with _RedisLock(host, int(os.environ.get("REDIS_PORT") or 6379),
+                            f"membership-lock:{self._tenant}"):
+                yield
+            return
+        self._log.path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(self._log.path.with_suffix(".lock"), "a+")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            fh.close()
 
     def _events(self) -> list[dict[str, Any]]:
         return self._log.events()
@@ -149,37 +176,74 @@ class MembershipBook:
             total += _dec((ev.get("payload") or {}).get("amount"), "储值金额")
         return total
 
+    def _find_idempotent(self, *, external_ref: str = "",
+                         idempotency_key: str = "") -> dict[str, Any] | None:
+        """租户内按支付流水 / 幂等键找既有储值事实（扫描已加载事件，不引入新存储）。"""
+        ext = str(external_ref or "").strip()
+        key = str(idempotency_key or "").strip()
+        if not ext and not key:
+            return None
+        for ev in self._events():
+            if ev.get("record") != "stored_value":
+                continue
+            p = ev.get("payload") or {}
+            if ext and str(p.get("external_ref") or "") == ext:
+                return ev
+            if key and str(p.get("idempotency_key") or "") == key:
+                return ev
+        return None
+
+    def _dup_result(self, ev: dict[str, Any]) -> dict[str, Any]:
+        """重放首次结果：同 ref、duplicate=true，不再 append / 提交 proposal。"""
+        member = ev.get("member")
+        return {"ref": ev.get("ref"), "member": member,
+                "kind": ev.get("event"),
+                "amount": (ev.get("payload") or {}).get("amount"),
+                "balance": _money(self.stored_balance(member)),
+                "duplicate": True,
+                "posting": {"skipped": "duplicate"},
+                "caliber_note": "平台只记商家对会员的负债，不经手资金、不提供退款/提现"}
+
     def _apply_stored(self, ref: str, kind: str, amount: Any, *,
                       channel: str = "", external_ref: str = "",
-                      note: str = "", by: str = "ops") -> dict[str, Any]:
-        self.member(ref)
-        amt = _dec(amount, "储值金额")
-        if kind in ("topup", "gift") and amt <= 0:
-            raise TemplateError("INVALID_ARGUMENT", f"{kind} 金额须大于 0")
-        if kind == "consume":
-            amt = -abs(amt)
-        # 任何动作都不得把余额做成负数（含负向调整）。
-        if amt < 0:
-            balance = self.stored_balance(ref)
-            if balance + amt < 0:
-                raise TemplateError(
-                    "INVALID_ARGUMENT",
-                    f"余额不足：可用 {_money(balance)}，本次扣减 {_money(-amt)}")
-        if kind == "topup" and not str(external_ref or "").strip():
-            raise TemplateError("INVALID_ARGUMENT",
-                                "充值必须给外部支付流水引用 external_ref（平台不代收）")
-        fact = self._next("stored_value", "SV")
-        self._append({"record": "stored_value", "ref": fact, "member": ref,
-                      "event": kind,
-                      "payload": {"amount": _money(amt), "channel": str(channel or ""),
-                                  "external_ref": str(external_ref or ""),
-                                  "note": str(note or "")},
-                      "at": _now(), "by": str(by)})
-        posting = self._post_stored(fact, kind, abs(amt), by)
-        return {"ref": fact, "member": ref, "kind": kind, "amount": _money(amt),
-                "balance": _money(self.stored_balance(ref)),
-                "posting": posting,
-                "caliber_note": "平台只记商家对会员的负债，不经手资金、不提供退款/提现"}
+                      idempotency_key: str = "", note: str = "",
+                      by: str = "ops") -> dict[str, Any]:
+        with self._locked():
+            self.member(ref)
+            amt = _dec(amount, "储值金额")
+            if kind in ("topup", "gift") and amt <= 0:
+                raise TemplateError("INVALID_ARGUMENT", f"{kind} 金额须大于 0")
+            if kind == "consume":
+                amt = -abs(amt)
+            ext = str(external_ref or "").strip()
+            key = str(idempotency_key or "").strip()
+            if kind == "topup" and not ext:
+                raise TemplateError("INVALID_ARGUMENT",
+                                    "充值必须给外部支付流水引用 external_ref（平台不代收）")
+            # 幂等：同一支付流水 / 幂等键重放，直接返回首次事实（不重复记账、不重复过账）。
+            dup = self._find_idempotent(external_ref=ext, idempotency_key=key)
+            if dup is not None:
+                return self._dup_result(dup)
+            # 任何动作都不得把余额做成负数（含负向调整）。
+            if amt < 0:
+                balance = self.stored_balance(ref)
+                if balance + amt < 0:
+                    raise TemplateError(
+                        "INVALID_ARGUMENT",
+                        f"余额不足：可用 {_money(balance)}，本次扣减 {_money(-amt)}")
+            fact = self._next("stored_value", "SV")
+            self._append({"record": "stored_value", "ref": fact, "member": ref,
+                          "event": kind,
+                          "payload": {"amount": _money(amt), "channel": str(channel or ""),
+                                      "external_ref": ext,
+                                      "idempotency_key": key,
+                                      "note": str(note or "")},
+                          "at": _now(), "by": str(by)})
+            posting = self._post_stored(fact, kind, abs(amt), by)
+            return {"ref": fact, "member": ref, "kind": kind, "amount": _money(amt),
+                    "balance": _money(self.stored_balance(ref)),
+                    "posting": posting,
+                    "caliber_note": "平台只记商家对会员的负债，不经手资金、不提供退款/提现"}
 
     def _post_stored(self, fact: str, kind: str, amount: Decimal,
                      by: str) -> dict[str, Any]:
@@ -212,23 +276,28 @@ class MembershipBook:
         return {"submitted": True, "proposal": proposal}
 
     def topup(self, ref: str, amount: Any, *, channel: str = "",
-              external_ref: str = "", by: str = "ops") -> dict[str, Any]:
+              external_ref: str = "", idempotency_key: str = "",
+              by: str = "ops") -> dict[str, Any]:
         return self._apply_stored(ref, "topup", amount, channel=channel,
-                                  external_ref=external_ref, by=by)
+                                  external_ref=external_ref,
+                                  idempotency_key=idempotency_key, by=by)
 
     def consume(self, ref: str, amount: Any, *, note: str = "",
-                by: str = "ops") -> dict[str, Any]:
-        return self._apply_stored(ref, "consume", amount, note=note, by=by)
+                idempotency_key: str = "", by: str = "ops") -> dict[str, Any]:
+        return self._apply_stored(ref, "consume", amount, note=note,
+                                  idempotency_key=idempotency_key, by=by)
 
     def gift(self, ref: str, amount: Any, *, note: str = "",
-             by: str = "ops") -> dict[str, Any]:
-        return self._apply_stored(ref, "gift", amount, note=note, by=by)
+             idempotency_key: str = "", by: str = "ops") -> dict[str, Any]:
+        return self._apply_stored(ref, "gift", amount, note=note,
+                                  idempotency_key=idempotency_key, by=by)
 
-    def adjust(self, ref: str, amount: Any, *, note: str, by: str = "ops"
-               ) -> dict[str, Any]:
+    def adjust(self, ref: str, amount: Any, *, note: str,
+               idempotency_key: str = "", by: str = "ops") -> dict[str, Any]:
         if not str(note or "").strip():
             raise TemplateError("INVALID_ARGUMENT", "储值调整必须给理由 note")
-        return self._apply_stored(ref, "adjust", amount, note=note, by=by)
+        return self._apply_stored(ref, "adjust", amount, note=note,
+                                  idempotency_key=idempotency_key, by=by)
 
     def stored_history(self, ref: str) -> dict[str, Any]:
         self.member(ref)
