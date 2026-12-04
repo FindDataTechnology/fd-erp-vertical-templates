@@ -1,0 +1,29 @@
+{
+ "supply-chain-recon-roles": [
+  "sc-wh-watcher",
+  "sc-wh-reconciler",
+  "sc-wh-decider"
+ ],
+ "hotel-night-audit-roles": [
+  "hotel-night-audit-watcher",
+  "hotel-night-audit-reconciler",
+  "hotel-night-audit-decider",
+  "hotel-channel-ops"
+ ],
+ "restaurant-dailyclose-roles": [
+  "rest-close-watcher",
+  "rest-close-reconciler",
+  "rest-close-decider",
+  "rest-kitchen-ops"
+ ],
+ "crossborder-recon-roles": [
+  "xb-recon-watcher",
+  "xb-recon-reconciler",
+  "xb-recon-decider"
+ ],
+ "agriculture-traceability-roles": [
+  "agriculture-traceability-watcher",
+  "agriculture-traceability-reconciler",
+  "agriculture-traceability-decider"
+ ]
+}

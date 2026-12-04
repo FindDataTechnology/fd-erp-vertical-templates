@@ -207,27 +207,26 @@ _PUBLISH_TO_LOCAL = {
     "supply-chain-connector-pack": ("supply-chain", "connector-pack"),
     "restaurant-connector-pack": ("restaurant-chain", "connector-pack"),
     "hotel-connector-pack": ("hotel-chain", "connector-pack"),
+    "crossborder-connector-pack": ("crossborder", "connector-pack"),
 }
 
-#: 本期纳入可铸造性门的垂直模板根（hotel/restaurant 此前未纳入是缺口本身）。
-VERTICALS = {
-    "supply-chain": SUPPLY_CHAIN,
-    "hotel-chain": REPO / "templates" / "hotel-chain",
-    "restaurant-chain": REPO / "templates" / "restaurant-chain",
-}
+#: 本期纳入可铸造性门的垂直模板根：**所有**带 ``*/template.json`` 的垂直。
+#: 曾只列 supply-chain——hotel/restaurant/crossborder/agriculture 因此长期在门外，
+#: 空岗与无 target 的蓝图都判不出来（2026-12-04 验证方判词）。
+VERTICALS = {d.name: d for d in sorted((REPO / "templates").iterdir()) if d.is_dir()}
 
 #: 跨仓岗位包源（fleet-packs 是铸造源仓；模板的 target 可以指向那里的包）。
-#: 可用 ERP_LEDGER_FLEET_PACKS 覆盖——CI 不检出该仓，本地用它复现 CI 的 skip 面。
+#: 可用 ERP_LEDGER_FLEET_PACKS 覆盖。
 FLEET_PACKS = Path(os.environ.get("ERP_LEDGER_FLEET_PACKS")
                    or REPO.parent / "fleet-packs")
 
+#: fleet-packs 不在 CI 检出（私有兄弟仓）：岗位包 agent 清单落一份快照，校验不依赖
+#: 检出也能判；本地有检出时另跑新鲜度门，快照与真源不一致即红。
+FLEET_AGENT_SNAPSHOT = REPO / "tests" / "fixtures" / "fleet-pack-agents.json"
+
 
 def _local_packs() -> dict[str, Path]:
-    """可解析的 pack：发布名（或目录名）→ manifest/pack 路径。
-
-    两个来源：本仓模板资产（templates/<vertical>/**/pack.json）+ 跨仓铸造源
-    （fleet-packs/<vertical>/*/manifest.json，含岗位包与舰队包）。
-    """
+    """可解析的 pack：发布名（或目录名）→ manifest/pack 路径。"""
     out: dict[str, Path] = {}
     for vertical, root in VERTICALS.items():
         for path in root.rglob("pack.json"):
@@ -246,42 +245,66 @@ def _agent_ids(pack_path: Path) -> set[str]:
     return {a["id"] for a in body.get("agents", []) if isinstance(a, dict) and a.get("id")}
 
 
+def _snapshot_ids() -> dict[str, list[str]]:
+    return json.loads(FLEET_AGENT_SNAPSHOT.read_text(encoding="utf-8"))
+
+
 def _fleet_blueprints() -> list[Path]:
     return sorted(p for root in VERTICALS.values() for p in root.glob("*/template.json"))
 
 
 def test_blueprint_pack_presets_resolve_to_local_agents():
-    """target.packId 用 {{PACK_ID:<dir>}} 时，presetId 必须是该包声明的 agent id。
+    """每个 fleet 成员都必须有可解析的 target；占位目标必须指向真实 agent id。
 
-    指向在册外仓包（真实 packId 字面量，如 Mo3_…）的不在此门范围——它们的
-    preset 不在本仓，靠 registry 校验。占位符形态必须能就地解析，否则铸造
-    会拿到空岗而不报错。
+    指向在册外仓包（真实 packId 字面量）的不在此门范围。占位符形态必须能解析，
+    否则铸造会拿到空岗；无 target 的成员会被 fleet-template.js 直接拒绝。
     """
     packs = _local_packs()
+    snapshot = _snapshot_ids()
     assert packs, "未找到任何 pack.json"
     checked = 0
     for bp_path in _fleet_blueprints():
         bp = json.loads(bp_path.read_text(encoding="utf-8"))
         for member in bp.get("fleet", {}).get("members", []):
-            target = member.get("target") or {}
+            target = member.get("target")
+            assert isinstance(target, dict) and target.get("kind"), (
+                f"{bp_path}: {member.get('ref')} 没有 target——fleet-template.js 会拒绝整份模板")
             if target.get("kind") != "pack-preset":
                 continue
             pack_id = target.get("packId", "")
+            assert pack_id and target.get("presetId"), (
+                f"{bp_path}: {member.get('ref')} 的 pack-preset 缺 packId/presetId")
             if not pack_id.startswith(_PACK_PLACEHOLDER):
                 continue
             name = pack_id[len(_PACK_PLACEHOLDER):].rstrip("}")
-            if name not in packs and not FLEET_PACKS.exists():
-                # 跨仓铸造源（fleet-packs）不在位：这条我们**看不到**，不是它错了。
-                # 如实跳过，而不是让 CI 因为少检出一个兄弟仓而红（2026-11-08 首次上 CI 即撞）。
-                pytest.skip(f"跨仓铸造源不在位（{FLEET_PACKS}），无法核对 {{PACK_ID:{name}}}")
-            assert name in packs, f"{bp_path.name}: {member.get('ref')} 引用了本仓无源的包 {name}"
-            ids = _agent_ids(packs[name])
+            if name in packs:
+                ids = _agent_ids(packs[name])
+            elif name in snapshot:
+                # 快照是「CI 看不到私有铸造源」时的显式来源，不是跳过。
+                ids = set(snapshot[name])
+            else:
+                raise AssertionError(
+                    f"{bp_path.name}: {member.get('ref')} 引用的包 {name} "
+                    f"既不在本仓、不在 fleet-packs（{FLEET_PACKS}）、也不在快照 "
+                    f"{FLEET_AGENT_SNAPSHOT.name}——无法证明 preset 可解析")
             assert target.get("presetId") in ids, (
                 f"{bp_path.name}: {member.get('ref')} 的 presetId={target.get('presetId')} "
                 f"不在 {name} 的 agents 里（{sorted(ids)}）——铸造会空岗"
             )
             checked += 1
-    assert checked >= 3, f"可铸造成员数量异常：{checked}"
+    assert checked >= 12, f"可铸造成员数量异常：{checked}"
+
+
+def test_fleet_agent_snapshot_matches_sources():
+    """有 fleet-packs 检出时，快照必须与真源逐包一致（防止快照悄悄过期）。"""
+    if not FLEET_PACKS.exists():
+        pytest.skip(f"无 fleet-packs 检出（{FLEET_PACKS}）：只证明快照可判，不证明它新鲜")
+    snapshot = _snapshot_ids()
+    for path in FLEET_PACKS.glob("*/*/manifest.json"):
+        name = path.parent.name
+        if name in snapshot:
+            assert sorted(snapshot[name]) == sorted(_agent_ids(path)), (
+                f"快照 {name} 与 {path} 的 agents 不一致——刷新 snapshot 后再提交")
 
 
 # --------------------------------------------------------------------------

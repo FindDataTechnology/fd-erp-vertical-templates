@@ -31,8 +31,8 @@
     "parentRef": "reconciler",
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:crossborder-connector-pack}}",
-     "presetId": "erp-crossborder-recon-discipline"
+     "packId": "{{PACK_ID:crossborder-recon-roles}}",
+     "presetId": "xb-recon-watcher"
     },
     "kpiSlots": [
      {
@@ -58,8 +58,8 @@
     "parentRef": "decider",
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:crossborder-connector-pack}}",
-     "presetId": "erp-crossborder-recon-discipline"
+     "packId": "{{PACK_ID:crossborder-recon-roles}}",
+     "presetId": "xb-recon-reconciler"
     },
     "kpiSlots": [
      {
@@ -90,8 +90,8 @@
     "parentRef": null,
     "target": {
      "kind": "pack-preset",
-     "packId": "{{PACK_ID:crossborder-connector-pack}}",
-     "presetId": "erp-crossborder-recon-discipline"
+     "packId": "{{PACK_ID:crossborder-recon-roles}}",
+     "presetId": "xb-recon-decider"
     },
     "kpiSlots": [
      {
@@ -258,10 +258,7 @@
  ],
  "_casting": {
   "packDependencies": {
-   "crossborder-connector-pack": "{{PACK_ID:crossborder-connector-pack}}",
-   "crossborder-account-mapping-pack": "{{PACK_ID:crossborder-account-mapping-pack}}",
-   "fleet-data-qa": "{{PACK_ID:fleet-data-qa}}",
-   "fleet-brief-report": "{{PACK_ID:fleet-brief-report}}"
+   "crossborder-recon-roles": "{{PACK_ID:crossborder-recon-roles}}"
   },
   "note": "对账舰队复用跨境三舰观测面（监测/物流/合规舰在产）作差异解释依据——观测数据路径不平行新建。巡检/核对/拍板错峰 30min（06:20/06:50/07:30）。确认门（confirm/reject）只在拍板岗（owner 席位）岗位纪律；核对岗 persona 明示只 submit_proposal。多店铺逐店出账：驱动按店隔离，舰报按店列示。"
  },

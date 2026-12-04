@@ -27,25 +27,74 @@
    {
     "ref": "agriculture-traceability-watcher",
     "cadence": {
-     "cron": "0 1 * * *"
-    }
+     "cron": "0 1 * * *",
+     "promptTemplate": "执行本轮巡检：差异如实报出，不猜。收尾必 report_status。{{fleetContext}}"
+    },
+    "target": {
+     "kind": "pack-preset",
+     "packId": "{{PACK_ID:agriculture-traceability-roles}}",
+     "presetId": "agriculture-traceability-watcher"
+    },
+    "title": "巡检岗"
    },
    {
     "ref": "agriculture-traceability-reconciler",
     "cadence": {
-     "cron": "30 1 * * *"
-    }
+     "cron": "30 1 * * *",
+     "promptTemplate": "逐条定性差异并引用双侧原始引用；结论经 proposal 回写（pending）。收尾必 report_status。{{fleetContext}}"
+    },
+    "target": {
+     "kind": "pack-preset",
+     "packId": "{{PACK_ID:agriculture-traceability-roles}}",
+     "presetId": "agriculture-traceability-reconciler"
+    },
+    "title": "核对岗"
    },
    {
     "ref": "agriculture-traceability-decider",
     "cadence": {
-     "cron": "0 2 * * *"
-    }
+     "cron": "0 2 * * *",
+     "promptTemplate": "对升级差异裁决；确认门只在本席位。收尾必 report_status。{{fleetContext}}"
+    },
+    "target": {
+     "kind": "pack-preset",
+     "packId": "{{PACK_ID:agriculture-traceability-roles}}",
+     "presetId": "agriculture-traceability-decider"
+    },
+    "title": "拍板岗"
    }
   ],
   "orchestration": {
-   "mode": "watch-reconcile-approve"
-  }
+   "mode": "schedule",
+   "edges": [
+    {
+     "kind": "trigger",
+     "from": "cron(0 1 * * *)",
+     "to": "agriculture-traceability-watcher"
+    },
+    {
+     "kind": "trigger",
+     "from": "cron(30 1 * * *)",
+     "to": "agriculture-traceability-reconciler"
+    },
+    {
+     "kind": "trigger",
+     "from": "cron(0 2 * * *)",
+     "to": "agriculture-traceability-decider"
+    },
+    {
+     "kind": "handoff",
+     "from": "agriculture-traceability-watcher",
+     "to": "agriculture-traceability-reconciler"
+    },
+    {
+     "kind": "handoff",
+     "from": "agriculture-traceability-reconciler",
+     "to": "agriculture-traceability-decider"
+    }
+   ]
+  },
+  "name": "农业溯源台账·舰队蓝图（模板）"
  },
  "monitoring": {
   "escalate": {
@@ -54,7 +103,9 @@
   }
  },
  "_casting": {
-  "packDependencies": {},
+  "packDependencies": {
+   "agriculture-traceability-roles": "{{PACK_ID:agriculture-traceability-roles}}"
+  },
   "note": "骨架蓝图：三岗在本包内联，铸造前按行业补 target。"
  }
 }
