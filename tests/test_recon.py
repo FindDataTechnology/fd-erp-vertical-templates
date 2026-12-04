@@ -237,6 +237,65 @@ def test_daily_close_three_sections():
     assert sections["diffs"]["diff_count"] == 3
 
 
+class _FakePosNoChannel:
+    vendor = "synthetic"
+
+    def read_day_flows(self, store_id, day):
+        return [_rec("n1", "100", raw={}), _rec("n2", "50", raw={})]
+
+
+class _FakePosMixed:
+    vendor = "synthetic"
+
+    def read_day_flows(self, store_id, day):
+        return [_rec("m1", "120.5", raw={"channel": "wechat-pay"}),
+                _rec("m2", "50", raw={})]
+
+
+def test_daily_close_unclassified_pos_is_not_silent():
+    """无 channel 列的 POS 流水必须入差异（旧实现全丢、diff_count=0 假平）。"""
+    close = StoreDailyClose("st-1", pos_adapter=_FakePosNoChannel(),
+                            channel_adapters={})
+    diff = close.daily_close("2026-11-06")["report"]["diffs"]
+    assert diff["pos_flow_count"] == 2 and diff["matched_count"] == 0
+    assert diff["covered_count"] == 2
+    unclassified = [d for d in diff["items"] if d["kind"] == "unclassified_pos"]
+    assert len(unclassified) == 1
+    assert unclassified[0]["left_amount"] == "150"
+    assert unclassified[0]["pos_flow_count"] == 2
+
+
+def test_daily_close_mixed_channels_cover_every_flow():
+    """部分有渠道：有渠道正常对齐，无渠道入差异，covered == 流水数。"""
+    close = StoreDailyClose("st-1", pos_adapter=_FakePosMixed(),
+                            channel_adapters={"wechat-pay": _FakeChannel()})
+    diff = close.daily_close("2026-11-06")["report"]["diffs"]
+    assert diff["pos_flow_count"] == 2
+    assert diff["matched_count"] == 1
+    assert diff["covered_count"] == 2
+    assert [d["kind"] for d in diff["items"]].count("unclassified_pos") == 1
+
+
+def test_daily_close_all_matched_has_no_unclassified():
+    """全部有渠道且匹配 ⇒ 不制造 unclassified 噪声。"""
+    close = StoreDailyClose("st-1", pos_adapter=_FakePos(),
+                            channel_adapters={"wechat-pay": _FakeChannel(),
+                                              "alipay": _FakeAlipay()})
+    diff = close.daily_close("2026-11-06")["report"]["diffs"]
+    assert not [d for d in diff["items"] if d["kind"] == "unclassified_pos"]
+    assert diff["covered_count"] == diff["pos_flow_count"] == 3
+
+
+def test_daily_close_unadapted_channel_still_missing_in_right():
+    """有渠道无适配器仍报 missing_in_right（不被 unclassified 逻辑吞掉）。"""
+    close = StoreDailyClose("st-1", pos_adapter=_FakePosMixed(),
+                            channel_adapters={"alipay": _FakeAlipay()})
+    diff = close.daily_close("2026-11-06")["report"]["diffs"]
+    kinds = [d["kind"] for d in diff["items"]]
+    assert "missing_in_right" in kinds
+    assert diff["covered_count"] == diff["pos_flow_count"]
+
+
 def test_commission_diff_unexplained_without_source():
     close = StoreDailyClose("st-1", pos_adapter=_FakePos(),
                             channel_adapters={"wechat-pay": _FakeChannel()},

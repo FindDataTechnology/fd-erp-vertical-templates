@@ -90,24 +90,50 @@ class StoreDailyClose:
                        delivery: list[dict[str, Any]], day: str) -> dict[str, Any]:
         diffs: list[dict[str, Any]] = []
         matched_total = 0
+        covered_total = 0
         # POS（按渠道归类）↔ 该渠道结算，逐笔对齐
         pos_channels = {str((f.get("raw") or {}).get("channel") or "unclassified")
                         for f in pos_flows}
+
+        def _ch(f: dict[str, Any]) -> str:
+            return str((f.get("raw") or {}).get("channel") or "unclassified")
+
         for name, records in channels.items():
-            side_flows = [f for f in pos_flows
-                          if str((f.get("raw") or {}).get("channel") or "") == name]
+            side_flows = [f for f in pos_flows if _ch(f) == name]
             result = align_pair(side_flows, records, left_side=f"pos:{name}",
                                 right_side=f"settle:{name}")
             matched_total += result["matched_count"]
+            # 左侧（POS）每条要么被匹配，要么进一条带 left_ref 的差异。
+            covered_total += result["matched_count"] + sum(
+                1 for d in result["diffs"] if d.get("left_ref"))
             for d in result["diffs"]:
                 d["pair"] = f"pos↔{name}"
                 diffs.append(d)
         # 未适配渠道如实报出（POS 有流水但渠道无适配器 = 不能静默消失）
         for ch in sorted(pos_channels - set(channels)):
-            if ch == "unclassified":
+            side_flows = [f for f in pos_flows if _ch(f) == ch]
+            if not side_flows:
                 continue
-            side_flows = [f for f in pos_flows
-                          if str((f.get("raw") or {}).get("channel") or "") == ch]
+            covered_total += len(side_flows)
+            if ch == "unclassified":
+                # 无渠道列的 POS 流水必须可见：既不匹配也不产差异 = 全额未核对却报平。
+                unclassified_total = sum(
+                    (Decimal(str(f.get("amount") or "0")) for f in side_flows),
+                    Decimal(0))
+                diffs.append({
+                    "kind": "unclassified_pos",
+                    "left_ref": side_flows[0]["source_ref"], "right_ref": None,
+                    "left_raw": side_flows[0].get("raw"), "right_raw": None,
+                    "left_amount": str(unclassified_total), "right_amount": None,
+                    "left_currency": str(side_flows[0].get("currency")),
+                    "right_currency": None,
+                    "pos_flow_count": len(side_flows),
+                    "explanation_hint": f"{len(side_flows)} 笔 POS 流水无渠道归属"
+                                        f"（金额合计 {unclassified_total}），未与任何"
+                                        "结算流水核对；不得视为已平",
+                    "pair": "pos↔unclassified",
+                })
+                continue
             diffs.append({
                 "kind": "missing_in_right", "left_ref": side_flows[0]["source_ref"],
                 "right_ref": None, "left_raw": side_flows[0].get("raw"),
@@ -116,9 +142,22 @@ class StoreDailyClose:
                 "right_amount": None,
                 "left_currency": str(side_flows[0].get("currency")),
                 "right_currency": None,
+                "pos_flow_count": len(side_flows),
                 "explanation_hint": f"渠道 {ch} 无已配置适配器（NOT_WIRED 如实报出，"
                                     "不以人工补录冒充自动接入）",
                 "pair": f"pos↔{ch}(unadapted)",
+            })
+        # 覆盖度不变量：每条 POS 流水要么匹配、要么进差异；不足即显式报出。
+        if covered_total < len(pos_flows):
+            diffs.append({
+                "kind": "coverage_gap", "left_ref": None, "right_ref": None,
+                "left_raw": None, "right_raw": None,
+                "left_amount": None, "right_amount": None,
+                "left_currency": None, "right_currency": None,
+                "pos_flow_count": len(pos_flows) - covered_total,
+                "explanation_hint": f"对账覆盖不足：{covered_total}/{len(pos_flows)} "
+                                    "笔 POS 流水未匹配也未入差异（内部未覆盖）",
+                "pair": "pos↔coverage",
             })
         # 佣金差异：外卖结算费 vs 平台费率（费率带出处方可解释）
         if self._delivery is not None and delivery:
@@ -127,7 +166,9 @@ class StoreDailyClose:
         by_kind: dict[str, int] = {}
         for d in diffs:
             by_kind[d["kind"]] = by_kind.get(d["kind"], 0) + 1
-        return {"diff_count": len(diffs), "by_kind": by_kind, "items": diffs}
+        return {"diff_count": len(diffs), "by_kind": by_kind, "items": diffs,
+                "pos_flow_count": len(pos_flows), "matched_count": matched_total,
+                "covered_count": covered_total}
 
     def _commission_diffs(self, delivery: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """外卖佣金核对：佣金率缺出处 → 如实 unexplained（不臆测）。"""
