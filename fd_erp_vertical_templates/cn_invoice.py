@@ -351,18 +351,31 @@ class CnInvoiceBook:
             return TIER_NON_DEDUCTIBLE
         return TIER_DEDUCTIBLE if row.get("certified") else TIER_PENDING
 
+    @staticmethod
+    def deduction_period(row: dict[str, Any]) -> str:
+        """可抵进项按认证日归期；未认证（含不可抵票种）仍归开票期。
+
+        12-31 开票、次年 1-05 认证的票属于**认证期**的抵扣，不属于开票月——
+        与账上进项分录（认证后过账）同一期间口径。
+        """
+        if row.get("deductibleKind") and row.get("certified") and row.get("certifiedOn"):
+            return str(row["certifiedOn"])[:7]
+        return str(row.get("period") or "")
+
     def deduction(self, period: Any) -> dict[str, Any]:
         """本期进项三档：可抵扣 / 待认证 / 不可抵扣（税额合计 + 逐票）。"""
         key = _check_period(period)
         buckets: dict[str, list[dict[str, Any]]] = {
             TIER_DEDUCTIBLE: [], TIER_PENDING: [], TIER_NON_DEDUCTIBLE: []}
         for row in self.invoices(direction="purchase"):
-            if row.get("period") != key:
+            if self.deduction_period(row) != key:
                 continue
             buckets[self.tier_of(row)].append(
                 {"number": row["number"], "kind": row["kindZh"],
                  "net": row["net"], "tax": row["tax"],
                  "certified": bool(row.get("certified")),
+                 "certifiedOn": row.get("certifiedOn"),
+                 "issuedPeriod": row.get("period"),
                  "usedBy": row.get("usedBy")})
         totals = {tier: sum((Decimal(r["tax"]) for r in rows), Decimal(0))
                   for tier, rows in buckets.items()}
@@ -373,7 +386,7 @@ class CnInvoiceBook:
                           for tier, amount in totals.items()},
                 "totalTax": _fmt(total),
                 "caliberNote": "可抵票种 + 已认证才可抵；普票不可抵（税进成本）；"
-                               "可抵票种未认证归待认证"}
+                               "可抵票种按认证日归期，未认证归开票期"}
 
     # ---- 按台账过账 ----
 
@@ -482,12 +495,24 @@ class CnInvoiceBook:
             amount = _dec(row.get("amount_base") or row.get("amount"), "金额")
             ledger += amount if row.get("direction") == "debit" else -amount
         invoices = Decimal(self.deduction(key)["tiers"][TIER_DEDUCTIBLE]["tax"])
+        cross = [r for r in self.invoices(direction="purchase")
+                 if self.deduction_period(r) == key
+                 and self.tier_of(r) == TIER_DEDUCTIBLE
+                 and r.get("period") != key]
+        cross_tax = sum((Decimal(r["tax"]) for r in cross), Decimal(0))
         diff = ledger - invoices
         out = {"period": key, "ledgerInputVat": _fmt(ledger),
                "invoiceInputVat": _fmt(invoices),
                "difference": _fmt(diff), "consistent": diff == 0,
-               "caliberNote": "差额通常是手工直接记进项科目的金额：它不在台账里，无法证明可抵"}
-        if diff != 0:
+               "crossPeriodCertified": {"count": len(cross),
+                                        "tax": _fmt(cross_tax),
+                                        "numbers": [r["number"] for r in cross]},
+               "caliberNote": "发票侧可抵进项按认证日归期（与账上进项分录同口径）；"
+                              "差额通常是手工直接记进项科目的金额：它不在台账里，无法证明可抵"}
+        if diff > 0:
             out["warning"] = (f"账上进项比台账多 {_fmt(diff)}："
                               "查是否有未经台账直接记入 2221.01.02 的分录")
+        elif diff < 0:
+            out["warning"] = (f"台账可抵进项比账上多 {_fmt(-diff)}："
+                               "查跨期认证后未过账，或台账票未生成进项分录")
         return out
