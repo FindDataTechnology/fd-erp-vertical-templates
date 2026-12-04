@@ -262,6 +262,21 @@ def test_share_statement_totals_and_instructions():
     assert instructions[0]["note"].startswith("核对指令数据")
 
 
+def test_delivery_fee_in_share_statement():
+    close1 = StoreDailyClose("st-1", pos_adapter=_FakePos(),
+                             channel_adapters={"wechat-pay": _FakeChannel()},
+                             delivery_adapter=_FakeDelivery())
+    daily = [close1.daily_close("2026-11-06")]
+    statement = build_share_statement(
+        period="2026-11-06", brand="brand-co", franchisee="st-1-operator",
+        daily_results=daily,
+        share_terms={"brand_rate": "0.20", "rate_source": "加盟协议 2026-001"})
+    # revenue 245.5 - fees (0.8 渠道 + 20 外卖佣金) = net 224.7 → brand 20% = 44.94
+    assert statement["rows"][0]["fees"] == "20.8"
+    assert statement["rows"][0]["brand_share"] == "44.94"
+    assert statement["totals"]["brand_share"] == "44.94"
+
+
 def test_share_execution_denied():
     with pytest.raises(TemplateError) as ei:
         assert_no_execution({"execute": True})
