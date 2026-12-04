@@ -838,6 +838,45 @@ def test_record_refund_requires_payment_and_caps_total(retail_board):
                             idempotency_key="rf-2")
 
 
+def test_refund_default_key_allows_same_amount_different_proof(retail_board):
+    """缺省键含 proof_ref：同额不同凭据两笔都记；同凭据重放幂等；累计不超到账。"""
+    board, _k, _m = retail_board
+    out = board.accept_prepaid_order(
+        [{"product_code": "P001", "qty": 1}], DAY, channel=CHANNEL, ship_to=SHIP)
+    ref = out["order_ref"]
+    board.record_payment_received(ref, amount="1000", proof_ref="bank-1000",
+                                  idempotency_key="pay-1000")
+    a = board.record_refund(ref, amount="300", proof_ref="rf-a")  # 缺省键
+    b = board.record_refund(ref, amount="300", proof_ref="rf-b")  # 同额不同凭据
+    assert a["duplicate"] is False and b["duplicate"] is False
+    assert b["refunded_total"] == "600"
+    events = [e for e in board._events() if e.get("record") == "refund_recorded"]
+    assert len(events) == 2
+    # 同凭据重放：幂等，不新增事件、累计不变
+    dup = board.record_refund(ref, amount="300", proof_ref="rf-a")
+    assert dup["duplicate"] is True
+    assert len([e for e in board._events()
+                if e.get("record") == "refund_recorded"]) == 2
+    # 再退 700 会让实退 1300 > 已到账 1000 ⇒ 拒绝
+    with pytest.raises(TemplateError) as ei:
+        board.record_refund(ref, amount="700", proof_ref="rf-c")
+    assert "超过已到账" in ei.value.message
+    assert ei.value.detail["refunded"] == "600"
+
+
+def test_refund_exact_paid_total_allowed_then_one_more_rejected(retail_board):
+    board, _k, _m = retail_board
+    out = board.accept_prepaid_order(
+        [{"product_code": "P001", "qty": 1}], DAY, channel=CHANNEL, ship_to=SHIP)
+    ref = out["order_ref"]
+    board.record_payment_received(ref, amount="100", proof_ref="bank-100",
+                                  idempotency_key="pay-100")
+    exact = board.record_refund(ref, amount="100", proof_ref="rf-all")
+    assert exact["refunded_total"] == "100"
+    with pytest.raises(TemplateError):
+        board.record_refund(ref, amount="0.01", proof_ref="rf-extra")
+
+
 def test_cancel_prepaid_order_is_trace_only(retail_board):
     """未付款预付单可取消：不触核信用（预付无占用），重复取消幂等。"""
     board, kernel, _m = retail_board

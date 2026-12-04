@@ -1411,13 +1411,16 @@ class OrderOrchestrator:
         if not str(proof_ref or "").strip():
             raise TemplateError("INVALID_ARGUMENT", "退款登记须给凭据引用 proof_ref",
                                 detail={"missing": "proof_ref"})
-        key = idempotency_key or f"{order_ref}|refund|{_fmt(amt)}"
+        # 缺省键绑定外部凭据：只用「订单+金额」会把两笔同额、不同凭据的真实
+        # 部分退款判成重复，第二笔被吞后累计退款偏低、超退校验放行后续退款。
+        key = idempotency_key or f"{order_ref}|refund|{str(proof_ref).strip()}"
         for ev in events:
             if ev.get("record") == "refund_recorded" \
                     and ev.get("idempotency_key") == key:
                 return {"refunded": True, "order_ref": order_ref,
                         "refund_ref": ev.get("ref"), "duplicate": True,
-                        "amount": (ev.get("payload") or {}).get("amount")}
+                        "amount": (ev.get("payload") or {}).get("amount"),
+                        "idempotency_key": key}
         paid_total = sum(Decimal(str((e.get("payload") or {}).get("amount") or 0))
                          for e in paid)
         refunded = sum(Decimal(str((e.get("payload") or {}).get("amount") or 0))
@@ -1442,6 +1445,7 @@ class OrderOrchestrator:
         return {"refunded": True, "order_ref": order_ref, "refund_ref": refund_ref,
                 "duplicate": False, "amount": _fmt(amt),
                 "refunded_total": _fmt(refunded + amt),
+                "idempotency_key": key,
                 "requires_posting": False}
 
     def record_shipment(self, order_ref: str, *, carrier: str, tracking_no: str,
