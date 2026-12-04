@@ -27,6 +27,9 @@ from ..errors import TemplateError
 
 DIFF_KINDS = ("missing_in_right", "extra_in_right", "amount_mismatch", "status_mismatch")
 
+#: 金额容差上限：容差是「几分钱级别的舍入」而不是「随便多大都算匹配」。
+MAX_AMOUNT_TOLERANCE = Decimal("1000000")
+
 
 def _dec(value: Any) -> Decimal:
     try:
@@ -47,6 +50,12 @@ def align_pair(left: list[dict[str, Any]], right: list[dict[str, Any]], *,
               explanation_hint}——双侧原始引用 + 原始记录快照 + 金额摘要。
     """
     tol = _dec(amount_tolerance)
+    if not tol.is_finite() or tol < 0 or tol > MAX_AMOUNT_TOLERANCE:
+        raise TemplateError(
+            "INVALID_ARGUMENT",
+            f"金额容差须为 0 到 {MAX_AMOUNT_TOLERANCE} 之间的有限数：{amount_tolerance!r}",
+            detail={"amount_tolerance": str(amount_tolerance),
+                    "max": str(MAX_AMOUNT_TOLERANCE)})
 
     # ---- 重推去重：同侧同 stable_id 只参与一次 ----
     left, left_dropped = _dedup(left)
@@ -147,6 +156,9 @@ def align_pair(left: list[dict[str, Any]], right: list[dict[str, Any]], *,
             "left_amount": str(sum((_dec(x.get("amount")) for x in left), Decimal(0))),
             "right_amount": str(sum((_dec(x.get("amount")) for x in right), Decimal(0))),
             "diff_count": len(diffs),
+            "amount_delta_within_tolerance": str(sum(
+                (_dec(m.get("amount_delta") or "0") for m in matched),
+                Decimal(0))),
             "by_kind": {k: sum(1 for d in diffs if d["kind"] == k) for k in DIFF_KINDS},
         },
     }
@@ -221,7 +233,8 @@ def _judge(l: dict[str, Any], r: dict[str, Any], matched: list[dict[str, Any]],
     matched.append({"left_ref": l.get("source_ref"),
                     "right_ref": r.get("source_ref"),
                     **({"right_refs": right_refs} if right_refs else {}),
-                    "amount": str(l.get("amount")), "currency": l.get("currency")})
+                    "amount": str(l.get("amount")), "currency": l.get("currency"),
+                    "amount_delta": str(delta)})
 
 
 def align_status(left: list[dict[str, Any]], right: list[dict[str, Any]], *,
