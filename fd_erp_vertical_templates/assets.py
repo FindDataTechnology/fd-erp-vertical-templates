@@ -37,6 +37,7 @@ from typing import Any
 
 from .errors import TemplateError
 from .eventlog import EventLog
+from .dates import period_end as _period_end
 from .policy import PolicyBook
 
 #: 科目金额口径：分。
@@ -547,7 +548,8 @@ class FixedAssetLane:
 
         proposal = self._kernel.submit_proposal(
             stable_id, lines, source_ref=f"depreciation:{key}", kind="journal",
-            lane_title=f"{key} 固定资产折旧", submitted_by=submitted_by)
+            lane_title=f"{key} 固定资产折旧", submitted_by=submitted_by,
+            booked_on=_period_end(key))
         run = {"kind": "depreciation", "period": key, "assets": lines_out,
                "total": _fmt(total), "stableId": stable_id,
                "proposal": proposal,

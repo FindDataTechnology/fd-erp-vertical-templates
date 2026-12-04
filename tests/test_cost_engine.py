@@ -324,7 +324,8 @@ class _ProposalKernel(_StubKernel):
     def submit_proposal(self, stable_id, lines, source_ref=None, kind="journal",
                         lane_title=None, submitted_by="agent", **_kw):
         self.calls.append({"stable_id": stable_id, "lines": lines,
-                           "sourceRef": source_ref, "submittedBy": submitted_by})
+                           "sourceRef": source_ref, "submittedBy": submitted_by,
+                           "bookedOn": _kw.get("booked_on")})
         if stable_id in self._seen:
             return {**self._seen[stable_id], "duplicate": True}
         out = {"proposal_id": len(self._seen) + 1, "stable_id": stable_id,
@@ -358,6 +359,7 @@ def test_post_cogs_posts_one_pending_proposal(tmp_path):
     credits = sum(Decimal(l["amount"]) for l in lines if l["direction"] == "credit")
     assert debits == credits == Decimal("50")
     assert {l["account_code"] for l in lines} == {"5000", "1200"}
+    assert kernel.calls[0]["bookedOn"] == "2026-11-30"  # 月结待办按业务日期归期
 
 
 def test_post_cogs_is_idempotent_for_the_same_amount(tmp_path):

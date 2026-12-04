@@ -23,6 +23,7 @@ import re
 from typing import Any
 
 from .errors import TemplateError
+from .kernel_rows import read_proposals
 
 _PERIOD_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
@@ -36,15 +37,16 @@ def _check_period(value: Any) -> str:
 
 
 def _pending_in_period(kernel: Any, period: str) -> list[dict[str, Any]]:
-    """期间内的待确认提案（按业务日期归期）。读不到就不假装「没有」。"""
-    out = kernel.list_proposals(status="pending") or {}
-    rows = out.get("proposals") or out.get("items") or out.get("data") or []
+    """期间内的待确认提案（按业务日期归期）。读不到就不假装「没有」。
+
+    分页读完所有 pending；缺 `booked_on` 的（成本/折旧等车道）按本期待办处理，
+    不允许因为它们没带日期就静默排除。
+    """
+    rows = read_proposals(kernel, status="pending")
     pending: list[dict[str, Any]] = []
     for row in rows:
-        if not isinstance(row, dict):
-            continue
         booked = str(row.get("booked_on") or "")
-        if booked.startswith(period):
+        if not booked or booked.startswith(period):
             pending.append(row)
     return pending
 

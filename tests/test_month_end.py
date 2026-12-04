@@ -26,8 +26,9 @@ class _StubKernel:
         self.pending = list(pending or [])
 
     def list_proposals(self, status=None, tenant_id=None, offset=0, limit=100):
-        return {"proposals": list(self.pending),
-                "data": list(self.pending),
+        rows = self.pending[offset:offset + limit]
+        return {"proposals": list(rows),
+                "data": list(rows),
                 "total": len(self.pending),
                 "offset": offset,
                 "limit": limit,
@@ -260,3 +261,33 @@ def test_checklist_says_who_does_what():
     assert out["period"] == PERIOD
     assert any("decider" in w for w in out["nextOwners"])
     assert out["pending"][0]["stable_id"] == "cogs:2026-11"
+
+
+# ---- 5) 分页与无 booked_on 的待办 ----
+
+def test_pending_beyond_first_page_is_visible():
+    """待办超过一页时不能被静默截断（旧实现只读首页 100 条）。"""
+    pending = [{"stable_id": f"p:{i}", "booked_on": "2026-11-30"}
+               for i in range(250)]
+    out = _book(kernel=_StubKernel(pending=pending)).precheck(PERIOD)
+    assert out["readyToRun"] is False
+    assert "250" in out["blockers"][0]["detail"]
+
+
+def test_unbooked_pending_blocks_close():
+    """成本/折旧提案不带 booked_on 也必须算作本期待办，阻止关账。"""
+    kernel = _StubKernel(pending=[{"stable_id": "cogs:2026-11"}])
+    closer = _StubCloser()
+    out = _book(kernel=kernel, closer=closer).run(PERIOD, close=True)
+    assert out["steps"] == []
+    assert out["closed"] is False
+    assert closer.closed_calls == []
+
+
+def test_other_period_pending_does_not_block():
+    """其他期间的待办不阻止本期（按业务日期归期）。"""
+    kernel = _StubKernel(pending=[{"stable_id": "cogs:2026-10",
+                                   "booked_on": "2026-10-31"}])
+    out = _book(kernel=kernel).run(PERIOD)
+    assert [s["step"] for s in out["steps"]] == [
+        "cogs", "depreciation", "bad_debt", "closing"]

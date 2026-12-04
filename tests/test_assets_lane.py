@@ -36,7 +36,8 @@ class _StubKernel:
                         lane_title=None, submitted_by="agent", **_kw):
         self.calls.append({"stable_id": stable_id, "lines": lines,
                            "sourceRef": source_ref, "kind": kind,
-                           "laneTitle": lane_title, "submittedBy": submitted_by})
+                           "laneTitle": lane_title, "submittedBy": submitted_by,
+                           "bookedOn": _kw.get("booked_on")})
         if stable_id in self._seen:
             return {**self._seen[stable_id], "duplicate": True}
         out = {"proposal_id": len(self._seen) + 1, "stable_id": stable_id,
@@ -272,6 +273,7 @@ def test_depreciation_is_a_pending_balanced_proposal(tmp_path):
                   if l["direction"] == "credit")
     assert debits == credits == Decimal("1000")
     assert {l["account_code"] for l in call["lines"]} == {"5200", "1602"}
+    assert call["bookedOn"] == "2026-02-28"          # 月结待办按业务日期归期
 
 
 def test_same_period_is_idempotent(tmp_path):

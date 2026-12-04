@@ -19,13 +19,14 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
 from .errors import TemplateError
 from .eventlog import EventLog
+from .dates import period_end
 from .policy import PolicyBook
 
 Q6 = Decimal("0.000001")
@@ -78,6 +79,13 @@ def _period_of(occurred_at: str, grain: str) -> str:
         iso = dt.isocalendar()
         return f"{iso.year}-W{iso.week:02d}"
     return dt.strftime("%Y-%m")
+
+
+def _booked_on(period: str, grain: str) -> str:
+    """期间键 → 业务记账日（月取期末，周取周日）。"""
+    if grain == "weekly":
+        return date.fromisocalendar(int(period[:4]), int(period[6:]), 7).isoformat()
+    return period_end(period)
 
 
 class _Layer:
@@ -653,7 +661,8 @@ class CostEngine:
         stable_id = f"cogs:{key}"
         proposal = self._kernel.submit_proposal(
             stable_id, lines, source_ref=f"cogs:{key}", kind="journal",
-            lane_title=f"{key} 出库成本结转", submitted_by=submitted_by)
+            lane_title=f"{key} 出库成本结转", submitted_by=submitted_by,
+            booked_on=_booked_on(key, grain))
         self._cogs_log.append({"period": key, "grain": grain, "total": _fmt(total),
                                "issues": costed, "partial": bool(uncosted),
                                "skipped": uncosted, "stableId": stable_id,
