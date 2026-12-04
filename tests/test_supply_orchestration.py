@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -260,14 +261,21 @@ class FakeCreditKernel:
                       "reserved": reserved, "available": available}
         self.reserve_calls: list[dict] = []
         self.release_calls: list[tuple] = []
+        self.reservations: dict[str, dict] = {}
+        self.reserve_envelope: dict | None = None
         self._lock = threading.Lock()  # 并发重试测试：镜像内核的单点串行化
 
     def query_credit(self, customer_id):
         return dict(self.state)
 
+    def list_credit_reservations(self, customer_id=None, include_expired=True):
+        return {"data": [dict(r) for r in self.reservations.values()]}
+
     def reserve_credit(self, customer_id, stable_id, amount, currency,
                        source_ref=None, expires_at=None):
         assert expires_at, "占用必须带失效时点（模板层按单据类型给出）"
+        if self.reserve_envelope is not None:
+            return dict(self.reserve_envelope)
         # 与真内核同语义：stable_id 幂等，重复占用不二次扣额。
         with self._lock:
             is_new = not any(c["stable_id"] == stable_id
@@ -283,11 +291,16 @@ class FakeCreditKernel:
                                          + Decimal(amount))
             self.state["available"] = str(Decimal(self.state["available"])
                                           - Decimal(amount))
+            self.reservations[stable_id] = {
+                "stable_id": stable_id, "amount": str(amount),
+                "status": "reserved", "expires_at": expires_at}
         return {"stable_id": stable_id, "status": "reserved"}
 
     def release_credit(self, customer_id, stable_id, released_by="system", reason=None):
         self.release_calls.append({"customer_id": customer_id, "stable_id": stable_id,
                                    "released_by": released_by, "reason": reason})
+        if stable_id in self.reservations:
+            self.reservations[stable_id]["status"] = "released"
         return {"stable_id": stable_id, "status": "released"}
 
 
@@ -390,6 +403,117 @@ def test_order_unknown_unit_rejected(order_board):
     assert ei.value.code == "INVALID_ARGUMENT"
     assert ei.value.detail.get("unit") == "桶"
     assert kernel.reserve_calls == [] and board.pending_requests() == []
+
+
+def test_reserve_credit_error_envelope_fails_closed(order_board):
+    """reserve 返回 {ok:false,error} 时不得接单（旧实现 accepted=True）。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    kernel.reserve_envelope = {
+        "ok": False,
+        "error": {"code": "CREDIT_EXCEEDED", "message": "并发占用失败",
+                  "detail": {"available": "0"}}}
+    with pytest.raises(TemplateError) as ei:
+        board.accept_order(ids["customer"], [
+            {"product_code": "P001", "qty": 1, "unit": "件"}], DAY)
+    assert ei.value.code == "CREDIT_EXCEEDED"
+    assert board.pending_requests() == []
+    assert not any(e.get("record") == "order" for e in board._events())
+
+
+def test_reserve_currency_or_expiry_envelope_is_rejected(order_board):
+    """币种不符/到期越界信封 → INVALID_ARGUMENT（REST 422），同样不接单。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    for code in ("INVALID_ARGUMENT",):
+        kernel.reserve_envelope = {
+            "ok": False,
+            "error": {"code": code, "message": "占用币种与额度币种不一致"}}
+        with pytest.raises(TemplateError) as ei:
+            board.accept_order(ids["customer"], [
+                {"product_code": "P001", "qty": 1, "unit": "件"}], DAY)
+        assert ei.value.code == "INVALID_ARGUMENT"
+        assert board.pending_requests() == []
+
+
+def test_concurrent_second_reservation_failure_keeps_only_first(order_board):
+    """并发第二单 reserve 失败 ⇒ 只有第一单 pending，第二单不接。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    first = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 1, "unit": "件"}], DAY,
+        idempotency_key="concurrent-1")
+    assert first["accepted"] is True
+    kernel.reserve_envelope = {
+        "ok": False,
+        "error": {"code": "CREDIT_EXCEEDED", "message": "可用额度不足"}}
+    with pytest.raises(TemplateError):
+        board.accept_order(ids["customer"], [
+            {"product_code": "P001", "qty": 1, "unit": "件"}], DAY,
+            idempotency_key="concurrent-2")
+    orders = [e for e in board._events() if e.get("record") == "order"]
+    assert [e["ref"] for e in orders] == [first["order_ref"]]
+
+
+def test_confirm_refuses_when_reservation_is_gone(order_board):
+    """确认前复核：预占缺失（被释放/从未成功）⇒ 拒绝确认。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    out = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 1, "unit": "件"}], DAY)
+    kernel.reservations.clear()
+    with pytest.raises(TemplateError) as ei:
+        board.confirm_order(out["request_id"], decided_by="owner")
+    assert ei.value.code == "WORKFLOW_STATE"
+    assert "占用不存在" in ei.value.message
+
+
+def test_order_reservation_outlives_seven_day_slow_approval(order_board):
+    """pending 订单的占用不得在 7 天 TTL 到期时被自动释放（旧实现 7 天 ⇒ 红）。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 1, "unit": "件"}], DAY)
+    expires = datetime.fromisoformat(kernel.reserve_calls[0]["expires_at"])
+    assert expires - datetime.now(timezone.utc) > timedelta(days=8)
+
+
+def test_complete_order_releases_reservation(order_board):
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    out = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 3, "unit": "件"}], DAY)
+    board.confirm_order(out["request_id"], decided_by="owner")
+    done = board.complete_order(out["order_ref"])
+    assert done["status"] == "completed"
+    stable = out["credit_reservation"]["stable_id"]
+    assert kernel.reservations[stable]["status"] == "released"
+
+
+def test_partial_fulfillment_releases_and_re_reserves_remainder(order_board):
+    """履约 600/900 ⇒ 原占用释放，剩余 300 另行占用。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    out = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 9, "unit": "件"}], DAY)  # 900
+    board.confirm_order(out["request_id"], decided_by="owner")
+    done = board.complete_order(out["order_ref"], fulfilled_amount="600")
+    assert done["residual_reservation"]["amount"] == "300"
+    residual = done["residual_reservation"]["stable_id"]
+    assert kernel.reservations[residual]["status"] == "reserved"
+    assert kernel.reservations[residual]["amount"] == "300"
+
+
+def test_cancel_order_releases_reservation(order_board):
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    out = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 1, "unit": "件"}], DAY)
+    cancelled = board.cancel_order(out["order_ref"], "客户改单")
+    assert cancelled["status"] == "cancelled"
+    stable = out["credit_reservation"]["stable_id"]
+    assert kernel.reservations[stable]["status"] == "released"
+    assert kernel.release_calls[-1]["stable_id"] == stable
 
 
 def test_order_frozen_customer_blocked(tmp_path, order_board):

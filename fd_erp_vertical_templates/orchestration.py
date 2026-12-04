@@ -41,13 +41,33 @@ logger = logging.getLogger(__name__)
 def _order_reservation_days() -> int:
     """订单占用的存续期（天）：模板层按单据类型声明，内核只校验上界。
 
-    该值是"一张订单从受理到确认最多等多久"的业务口径，不是技术默认值——
-    所以放在模板层并可由部署覆盖，而不是藏在内核里。
+    默认取内核上界 90：订单只要还 pending/confirmed，额度就不该因审批/履约慢
+    被 TTL 自动还回客户。提前结束由 `complete_order`/`cancel_order` 主动释放。
+    部署仍可用 ERP_ORDER_RESERVATION_DAYS 覆盖（内核会拒超过 90 的值）。
     """
     try:
-        return max(1, int(os.environ.get("ERP_ORDER_RESERVATION_DAYS", "7")))
+        return max(1, int(os.environ.get("ERP_ORDER_RESERVATION_DAYS", "90")))
     except ValueError:
-        return 7
+        return 90
+
+
+def _raise_on_envelope(result: Any, action: str) -> Any:
+    """内核 `@safe_tool` 的失败是 `{ok:false,error}` **返回值**，不是异常。
+
+    写工具（reserve/release/list）必须在这里归一：否则错误信封会被当作成功
+    数据流向业务层。未登记的错误码折成 INTERNAL，原始码放 detail.kernel_code。
+    """
+    if not isinstance(result, dict):
+        return result
+    if result.get("ok") is not False and not result.get("error"):
+        return result
+    err = result.get("error") or {}
+    code = str(err.get("code") or "INTERNAL")
+    message = str(err.get("message") or f"内核 {action} 失败")
+    detail = err.get("detail") if isinstance(err.get("detail"), dict) else {}
+    raise TemplateError(
+        code if code in TemplateError.CODES else "INTERNAL", message,
+        detail={**detail, "kernel_code": code, "action": action})
 
 
 def _dec(value: Any, what: str) -> Decimal:
@@ -845,6 +865,9 @@ class OrderOrchestrator:
         reserve = self._kernel.reserve_credit(
             str(customer_id), credit_stable, _fmt(total.quantize(Decimal("0.000001"))),
             self._currency, source_ref=f"order:{order_ref}", expires_at=expires_at)
+        # 并发第二单/币种不符/到期越界时内核返回错误信封而非抛异常；不判就会
+        # 把「未预占」的订单标成 accepted —— 信用闸 fail-open（1000 额度接 2000）。
+        _raise_on_envelope(reserve, "reserve_credit")
 
         # ---- 4) 订单提案（模板确认车道）----
         self._append({"record": "order", "ref": order_ref,
@@ -858,6 +881,7 @@ class OrderOrchestrator:
                           "credit_reservation": {"stable_id": credit_stable,
                                                  "amount": _fmt(total.quantize(
                                                      Decimal("0.000001"))),
+                                                 "expires_at": expires_at,
                                                  "kernel_result": reserve},
                       },
                       "requested_by": requested_by,
@@ -1155,6 +1179,32 @@ class OrderOrchestrator:
         # 预付单未到账不得确认（change establish-ai-native-ecommerce-stack 0.12）：
         # 确认会移交履约，等于放货；「未付款不发货」要在这一道挡住，而不是靠下游自觉。
         payload = target.get("payload") or {}
+        # 确认前复核信用占用：reserve 可能因并发失败（信封被吞）或占用已过期/
+        # 被释放；confirm 是放货点，不能只看「当初标了 pending」。
+        if payload.get("settlement_mode") != "prepaid":
+            res = payload.get("credit_reservation") or {}
+            stable_id = str(res.get("stable_id") or "")
+            listed = self._kernel.list_credit_reservations(
+                payload.get("customer_id"), include_expired=True)
+            _raise_on_envelope(listed, "list_credit_reservations")
+            rows = (listed.get("data") if isinstance(listed, dict) else None) or []
+            row = next((r for r in rows
+                        if str(r.get("stable_id")) == stable_id), None)
+            if row is None:
+                raise TemplateError(
+                    "WORKFLOW_STATE", "订单信用占用不存在，拒绝确认",
+                    detail={"order_ref": target["ref"], "stable_id": stable_id})
+            if str(row.get("status")) != "reserved":
+                raise TemplateError(
+                    "WORKFLOW_STATE", f"订单信用占用已失效（{row.get('status')}），拒绝确认",
+                    detail={"order_ref": target["ref"], "stable_id": stable_id,
+                            "status": row.get("status")})
+            if _dec(row.get("amount"), "占用金额") != _dec(res.get("amount"), "订单占用金额"):
+                raise TemplateError(
+                    "WORKFLOW_STATE", "订单信用占用金额不一致，拒绝确认",
+                    detail={"order_ref": target["ref"], "stable_id": stable_id,
+                            "reserved": str(row.get("amount")),
+                            "expected": str(res.get("amount"))})
         if payload.get("settlement_mode") == "prepaid" \
                 and not any(e.get("record") == "payment_received"
                             and e.get("order_ref") == target["ref"]
@@ -1580,6 +1630,7 @@ class OrderOrchestrator:
         release = self._kernel.release_credit(
             po["payload"]["customer_id"], res.get("stable_id"),
             released_by=requested_by, reason=f"order cancelled: {reason}")
+        _raise_on_envelope(release, "release_credit")
         self._append({"record": "order", "ref": order_ref,
                       "event": "cancelled", "status": "cancelled",
                       "payload": {"reason": reason, "release": release},
@@ -1587,6 +1638,65 @@ class OrderOrchestrator:
                       "note": "订单取消：信用占用经内核 release_credit 回冲（账本记账）"})
         return {"order_ref": order_ref, "status": "cancelled",
                 "credit_released": release}
+
+    def complete_order(self, order_ref: str, *, fulfilled_amount: str | None = None,
+                       requested_by: str = "agent") -> dict[str, Any]:
+        """订单履约完成/关单：释放剩余信用占用（部分履约时按实转销）。
+
+        预占不在履约完成时消失，就等于把额度永久挂住；部分履约（600/900）只
+        需要保留未履约的 300，故先释放原占用，再为余额建一笔新的占用。
+        幂等：已完成订单重复调用返回首次结果。
+        """
+        po = self._latest(order_ref)
+        if po.get("record") != "order":
+            raise TemplateError("NOT_FOUND", f"订单不存在：{order_ref}")
+        if po.get("status") == "completed":
+            return {"order_ref": order_ref, "status": "completed", "duplicate": True}
+        if po.get("status") != "confirmed":
+            raise TemplateError("WORKFLOW_STATE",
+                                f"订单不可完成（当前 {po.get('status')}）：{order_ref}")
+        payload = po.get("payload") or {}
+        res = payload.get("credit_reservation") or {}
+        reserved = _dec(res.get("amount"), "订单占用金额")
+        fulfilled = reserved if fulfilled_amount is None else _dec(
+            fulfilled_amount, "已履约金额")
+        if fulfilled > reserved:
+            raise TemplateError("INVALID_ARGUMENT",
+                                f"已履约金额 {fulfilled} 超过占用 {reserved}")
+        release = self._kernel.release_credit(
+            payload["customer_id"], res.get("stable_id"), released_by=requested_by,
+            reason=f"order completed: fulfilled {_fmt(fulfilled)}/{_fmt(reserved)}")
+        _raise_on_envelope(release, "release_credit")
+        remaining = reserved - fulfilled
+        residual = None
+        if remaining > 0:
+            residual = self._reserve_residual(
+                payload["customer_id"], order_ref, remaining, payload.get("currency"))
+        self._append({"record": "order", "ref": order_ref,
+                      "event": "completed", "status": "completed",
+                      "payload": {**payload, "credit_reservation": residual,
+                                  "release": release},
+                      "requested_by": requested_by,
+                      "note": "订单履约完成：原占用释放，未履约余额另行占用"})
+        return {"order_ref": order_ref, "status": "completed",
+                "credit_released": release, "residual_reservation": residual,
+                "duplicate": False}
+
+    def _reserve_residual(self, customer_id: str, order_ref: str,
+                          remaining: Decimal, currency: str | None
+                          ) -> dict[str, Any]:
+        """部分履约后的余额占用（新 stable_id；内核不允许改写原占用的时点）。"""
+        stable = hashlib.sha1(
+            f"credit-reserve|{self._tenant}|{order_ref}|residual|"
+            f"{_fmt(remaining)}".encode()).hexdigest()
+        expires_at = (datetime.now(timezone.utc)
+                      + timedelta(days=_order_reservation_days())).isoformat()
+        reserve = self._kernel.reserve_credit(
+            str(customer_id), stable, _fmt(remaining), currency or self._currency,
+            source_ref=f"order:{order_ref}:residual", expires_at=expires_at)
+        _raise_on_envelope(reserve, "reserve_credit")
+        return {"stable_id": stable, "amount": _fmt(remaining),
+                "expires_at": expires_at}
 
 
 # ---------------------------------------------------------------------------

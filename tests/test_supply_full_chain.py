@@ -238,7 +238,7 @@ def test_supply_full_chain_e2e(kernel, reset_db, db_settings, tmp_path, book_day
          {"account_code": "4000", "direction": "credit", "amount": "490.00",
           "currency": "CNY"}],
         source_ref=f"order:{order_ref}", day=DAY)
-    release = kernel.release_credit(cid, res_stable)
+    release = order_board.complete_order(order_ref)["credit_released"]
     assert release["ok"] is True and release["already_released"] is False
     pos2 = kernel.query_credit(cid)
     assert pos2["reserved"] == "0.000000"           # 额度占用回冲

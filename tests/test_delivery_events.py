@@ -32,18 +32,28 @@ class _StubKernel:
         self.calls: list[dict] = []
         self._seen: dict[str, dict] = {}
         self._fail = fail
+        self.reservations: dict[str, dict] = {}
 
     # 订单编排需要信用面（与既有履约用例同款替身）
     def query_credit(self, customer_id):
         return {"limit": "10000", "ar_balance": "0", "reserved": "0",
                 "available": "10000"}
 
+    def list_credit_reservations(self, customer_id=None, include_expired=True):
+        return {"data": [dict(r) for r in self.reservations.values()]}
+
     def reserve_credit(self, customer_id, stable_id, amount, currency,
                        source_ref=None, expires_at=None):
+        self.reservations[stable_id] = {"stable_id": stable_id,
+                                        "amount": str(amount),
+                                        "status": "reserved",
+                                        "expires_at": expires_at}
         return {"stable_id": stable_id, "status": "reserved"}
 
     def release_credit(self, customer_id, stable_id, released_by="system",
                        reason=None):
+        if stable_id in self.reservations:
+            self.reservations[stable_id]["status"] = "released"
         return {"stable_id": stable_id, "status": "released"}
 
     def submit_event(self, event_type, stable_id, occurred_at, payload,

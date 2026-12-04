@@ -63,14 +63,25 @@ class _FakeCredit:
     state = {"limit": "10000", "ar_balance": "0", "reserved": "0",
              "available": "10000"}
 
+    def __init__(self):
+        self.reservations: dict[str, dict] = {}
+
     def query_credit(self, customer_id):
         return dict(self.state)
 
+    def list_credit_reservations(self, customer_id=None, include_expired=True):
+        return {"data": [dict(r) for r in self.reservations.values()]}
+
     def reserve_credit(self, customer_id, stable_id, amount, currency,
                        source_ref=None, expires_at=None):
+        self.reservations[stable_id] = {"stable_id": stable_id,
+                                        "amount": str(amount),
+                                        "status": "reserved"}
         return {"stable_id": stable_id, "status": "reserved"}
 
     def release_credit(self, customer_id, stable_id, released_by="system", reason=None):
+        if stable_id in self.reservations:
+            self.reservations[stable_id]["status"] = "released"
         return {"stable_id": stable_id, "status": "released"}
 
 

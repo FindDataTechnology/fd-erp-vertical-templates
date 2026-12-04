@@ -24,15 +24,25 @@ class RecordingKernel:
     def __init__(self):
         self.calls: list[tuple[str, dict]] = []
         self._n = 0
+        self.reservations: dict[str, dict] = {}
 
     def query_credit(self, customer_id):
         return {"limit": "1000", "ar_balance": "0",
                 "reserved": "0", "available": "1000"}
 
+    def list_credit_reservations(self, customer_id=None, include_expired=True):
+        return {"data": [dict(r) for r in self.reservations.values()]}
+
     def reserve_credit(self, customer_id, stable_id, amount, currency, **kw):
+        self.reservations[stable_id] = {"stable_id": stable_id,
+                                        "amount": str(amount),
+                                        "status": "reserved"}
         return {"stable_id": stable_id, "status": "reserved"}
 
     def release_credit(self, *a, **kw):
+        stable_id = a[1] if len(a) > 1 else kw.get("stable_id")
+        if stable_id in self.reservations:
+            self.reservations[stable_id]["status"] = "released"
         return {"status": "released"}
 
     def ingest_event(self, event_type, stable_id, occurred_at, payload,

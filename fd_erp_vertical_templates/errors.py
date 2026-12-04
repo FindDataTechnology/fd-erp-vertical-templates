@@ -24,6 +24,8 @@ class TemplateError(Exception):
         "BOUNDARY_VIOLATION",    # 模板边界审计发现违规
         "MASTER_DATA_STATE",     # 主数据状态非法（如已停业门店再出日结）
         "CREDIT_NOT_REGISTERED",  # 客户未登记信用额度（下单前置运维动作缺失）
+        "CREDIT_EXCEEDED",       # 信用占用被内核拒绝（超额/并发第二单）
+        "INTERNAL",              # 内核返回未登记错误码（原始码进 detail）
         "WORKFLOW_STATE",        # 编排工作流状态非法（如未确认的采购单再推送）
         "OVERSELL",              # 房态/库存区间可售不足，拒绝超售（不写负库存、不改历史）
         "SHARE_EXECUTION_DENIED",  # 试图输出资金执行面（红线，模板层直接拒绝）
