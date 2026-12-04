@@ -299,6 +299,12 @@ class InventoryLane:
                 stable_id = f"{ref}:{idx}:{side or ('in' if delta > 0 else 'out')}"
                 payload = {"sku": sku, "quantity": _fmt(abs(qty)), "unit": unit,
                            "warehouse": dim_wh or UNKNOWN, "lot": lot}
+                if kind == "transfer":
+                    # 内部移库必须可辨：成本引擎据此不把源仓出库当销售出库，
+                    # 并把源仓耗层成本结转到目的仓入库（同一 transfer_ref+行号配对）。
+                    payload["move"] = "internal"
+                    payload["transfer_ref"] = ref
+                    payload["transfer_line"] = idx
                 if kind == "receipt":
                     # 可选字段只在真有值时写：成本随事实走（不另存成本表），
                     # 没带就是「不知道成本」——由计价口径决定该批能否暂估，

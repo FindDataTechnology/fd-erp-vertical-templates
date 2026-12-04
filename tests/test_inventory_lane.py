@@ -398,3 +398,22 @@ def test_lane_never_writes_external_system(tmp_path):
                lines=[{"product_code": "P-1", "qty": "1"}])
     assert kernel.external_writes == 0
     assert all(call[0] in ("submit",) for call in kernel.calls)
+
+
+# ---- 7) 调拨事实可辨（成本引擎据此排除 COGS）----
+
+def test_transfer_facts_are_marked_internal_with_ref(tmp_path):
+    kernel = _StubKernel({("P-1", WH, UNKNOWN): "10"})
+    lane = InventoryLane(TENANT, tmp_path / "d", kernel)
+    lane.transfer(ref="IT-M1", from_warehouse=WH, to_warehouse=WH_B,
+                  occurred_at=DAY, lines=[{"product_code": "P-1", "qty": "4"}])
+    ev = _by_stable(kernel)
+    for side in ("out", "in"):
+        payload = ev[f"IT-M1:1:{side}"]["payload"]
+        assert payload["move"] == "internal"
+        assert payload["transfer_ref"] == "IT-M1"
+        assert payload["transfer_line"] == 1
+    # 普通入/出库不得带内部移库标记
+    lane.receive(ref="IR-M1", warehouse=WH, occurred_at=DAY,
+                 lines=[{"product_code": "P-1", "qty": "1"}])
+    assert "move" not in _by_stable(kernel)["IR-M1:1:in"]["payload"]
