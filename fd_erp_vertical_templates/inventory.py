@@ -193,7 +193,11 @@ class InventoryLane:
         """对**已过确认门**（accepted）的事实做投影与过账（逐行，可单行重试）。
 
         `line`/`side` 只做筛选：单行失败时调用方可以只重试那一行，其余行不重算。
-        `finalize=True` 且全部行成功时把单据状态推进为 confirmed。
+        只有**全部行**都已投影时才把单据推进为 confirmed；单行重试不会提前定稿。
+
+        升级兼容：旧文档没有 `projected` 标记，首次 `project()` 会重投影其所有行；
+        已 confirmed 的旧文档被终态门拦住，只有 `finalize=False` 的半投影旧文档需人工核对。
+        单据状态读本地 JSONL，非事务无锁：并发确认同一单据不在本层保证。
         """
         doc = self._find(ref)
         if str(doc.get("status")) == "rejected":
@@ -202,6 +206,7 @@ class InventoryLane:
         if str(doc.get("status")) == "confirmed":
             raise TemplateError("WORKFLOW_STATE",
                                 f"库存作业单据已确认（{ref}），不可重复投影")
+        all_ids = {item["stable_id"] for item in doc["payload"]["lines"]}
         projected = set(doc["payload"].get("projected") or [])
         results: list[dict[str, Any]] = []
         for item in doc["payload"]["lines"]:
@@ -223,8 +228,9 @@ class InventoryLane:
             results.append(result)
         if projected != set(doc["payload"].get("projected") or []):
             self._log.update(ref, {"projected": sorted(projected)})
-        if finalize and results and all(r.get("ok") for r in results) \
-                and not doc["payload"].get("errors"):
+        if finalize and line is None and side is None and results \
+                and all(r.get("ok") for r in results) \
+                and not doc["payload"].get("errors") and projected == all_ids:
             self._log.set_status(ref, "confirmed", decided_by=settled_by)
         return {"ref": ref, "kind": doc.get("kind"), "lines": results,
                 "ok": all(r.get("ok") for r in results) if results else False}

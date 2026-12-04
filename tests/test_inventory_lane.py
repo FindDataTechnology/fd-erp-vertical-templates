@@ -396,6 +396,23 @@ def test_repeated_line_projection_is_idempotent(tmp_path):
     assert second["lines"][0]["duplicate"] is True
 
 
+def test_single_line_retry_does_not_confirm_whole_document(tmp_path):
+    """单行重试不得把只投影了一行的单据标成 confirmed（否则其余行永远入不了库）。"""
+    kernel = _StubKernel()
+    lane = InventoryLane(TENANT, tmp_path / "d", kernel)
+    lane.receive(ref="IR-22", warehouse=WH, occurred_at=DAY,
+                 lines=[{"product_code": "P-1", "qty": "5"},
+                        {"product_code": "P-2", "qty": "3"}])
+    kernel.decide("IR-22:1:in")
+    kernel.decide("IR-22:2:in")
+    lane.project("IR-22", line=1)
+    assert lane.document("IR-22")["status"] == "pending"
+    out = lane.project("IR-22")
+    assert out["ok"] is True
+    assert lane.document("IR-22")["status"] == "confirmed"
+    assert kernel.balances[("P-2", WH, UNKNOWN)] == Decimal("3")
+
+
 def test_document_reads_face_labels_source(tmp_path):
     lane = InventoryLane(TENANT, tmp_path / "d", _StubKernel())
     lane.receive(ref="IR-13", warehouse=WH, occurred_at=DAY,
