@@ -161,7 +161,15 @@ def test_checkout_day_not_counted(monkeypatch):
 
 
 def test_stayover_does_not_create_daily_missing_settlement_diffs(monkeypatch):
-    """续住日没有新结算属正常：差异核对只看当日到店，不逐夜重复报缺笔。"""
+    """续住日没有新结算属正常：差异核对只看当日到店，不逐夜重复报缺笔。
+
+    渠道名必须与预订 raw.channel（direct）一致，否则 side 过滤为空，断言恒真。
+    """
+    monkeypatch.setenv("ERP_BYOK_PAY_SYNTHETIC", "1")
     ops = _three_night_ops()
-    report = _close(ops, "2026-12-02", monkeypatch=monkeypatch)
+    report = ops.nightly_close(
+        "2026-12-02",
+        channel_adapters={"direct": SyntheticPayAdapter([])},
+        pms_adapter=SyntheticPmsAdapter(rooms_available=10))["report"]
+    # 12-02 是 4 笔续住、0 笔到店：进入差异核对时应为 0（修前恒 4）
     assert report["diffs"]["diff_count"] == 0
