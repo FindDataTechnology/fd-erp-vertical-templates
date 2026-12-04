@@ -760,14 +760,22 @@ class OrderOrchestrator:
             qty = _dec(ln.get("qty"), "订单数量")
             if qty <= 0:
                 raise TemplateError("INVALID_ARGUMENT", "订单数量须 > 0")
-            unit = str(ln.get("unit") or "")
-            if unit:
-                # 多单位下单：换算到销售单位计价留痕（qty 保留原单位）
-                self._master.convert_qty(code, qty, unit, unit)
+            # 计价单位 = 基本单位（base_price/取价规则均按基本单位定价）。
+            # 下单单位须换算到它再算总价，否则「1 箱」按「1 件」计价、信用闸同被绕过。
+            units = {str(u["unit"]): u for u in prod["payload"]["units"]}
+            base_unit = next(str(u["unit"]) for u in prod["payload"]["units"]
+                             if u["kind"] == "base")
+            unit = str(ln.get("unit") or "").strip() or base_unit
+            if unit not in units:
+                raise TemplateError(
+                    "INVALID_ARGUMENT", f"单位未建档：{unit}（商品 {code}）",
+                    detail={"product_code": code, "unit": unit})
+            converted = Decimal(self._master.convert_qty(code, qty, unit, base_unit))
             quote = self._pricing.resolve_price(self._tenant, str(customer_id),
-                                                code, day, qty)
+                                                code, day, converted)
             total += Decimal(quote["line_total"])
-            priced.append({**quote, "unit": unit,
+            priced.append({**quote, "unit": base_unit,
+                           "ordered_qty": _fmt(qty), "ordered_unit": unit,
                            **({"note": ln["note"]} if ln.get("note") else {})})
 
         # ---- 2) 信用校验（fail-closed 可解释拒单）----

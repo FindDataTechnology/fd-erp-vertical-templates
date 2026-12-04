@@ -344,6 +344,46 @@ def test_order_accept_confirm_handoff_and_cancel(tmp_path, order_board):
     assert "客户改单" in (kernel.release_calls[0]["reason"] or "")
 
 
+def test_order_box_unit_priced_in_base_unit_and_credit_gate(order_board):
+    """1 箱 = 24 件（rate 24）⇒ 总价 2400；信用 150 必须拒单（旧实现按 100 放行）。"""
+    board, kernel, ids = order_board
+    out = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 1, "unit": "箱"}], DAY)
+    assert out["accepted"] is False and out["stage"] == "credit_check"
+    assert out["explanation"]["requested_amount"] == "2400"
+    assert out["explanation"]["shortfall"] == "2250"
+    assert kernel.reserve_calls == [] and board.pending_requests() == []
+
+
+def test_order_box_unit_handoff_keeps_ordered_and_converted(order_board):
+    """额度足够时：扣 2400、priced/handoff 行同时留原始（1 箱）与换算后（24 件）。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    out = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 1, "unit": "箱"}], DAY)
+    assert out["accepted"] is True and out["amount_total"] == "2400"
+    line = out["priced_lines"][0]
+    assert line["ordered_qty"] == "1" and line["ordered_unit"] == "箱"
+    assert line["qty"] == "24" and line["unit"] == "件"
+    assert kernel.reserve_calls[0]["amount"] == "2400"
+    confirmed = board.confirm_order(out["request_id"], decided_by="owner")
+    handoff = next(e for e in board._log.events()
+                   if e.get("ref") == confirmed["handoff_ref"])
+    hline = handoff["payload"]["lines"][0]
+    assert hline["qty"] == "24" and hline["ordered_unit"] == "箱"
+
+
+def test_order_unknown_unit_rejected(order_board):
+    """未知单位 fail-closed（MCP 映射 422），不得静默按 1:1 计价。"""
+    board, kernel, ids = order_board
+    with pytest.raises(TemplateError) as ei:
+        board.accept_order(ids["customer"], [
+            {"product_code": "P001", "qty": 1, "unit": "桶"}], DAY)
+    assert ei.value.code == "INVALID_ARGUMENT"
+    assert ei.value.detail.get("unit") == "桶"
+    assert kernel.reserve_calls == [] and board.pending_requests() == []
+
+
 def test_order_frozen_customer_blocked(tmp_path, order_board):
     board, kernel, ids = order_board
     # 冻结客户（如证照联动建议确认后）
