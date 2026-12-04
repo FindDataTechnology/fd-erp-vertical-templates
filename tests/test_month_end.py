@@ -291,3 +291,12 @@ def test_other_period_pending_does_not_block():
     out = _book(kernel=kernel).run(PERIOD)
     assert [s["step"] for s in out["steps"]] == [
         "cogs", "depreciation", "bad_debt", "closing"]
+
+
+def test_camelcase_booked_on_is_honored():
+    """内核若回 bookedOn（camelCase）也必须按业务日期归期，不能当成缺字段永久阻塞。"""
+    kernel = _StubKernel(pending=[{"stable_id": "cogs:2026-10",
+                                   "bookedOn": "2026-10-31"}])
+    out = _book(kernel=kernel).run(PERIOD)
+    assert [s["step"] for s in out["steps"]] == [
+        "cogs", "depreciation", "bad_debt", "closing"]

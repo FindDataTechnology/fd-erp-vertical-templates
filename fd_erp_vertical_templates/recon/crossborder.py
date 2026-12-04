@@ -13,7 +13,7 @@
 """
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
 from ..errors import TemplateError
@@ -346,9 +346,14 @@ class CrossborderRecon:
                 "两侧币种不一致，不能直接用单侧金额/币种生成更正分录",
                 detail={"left_currency": str(left_currency),
                         "right_currency": str(right_currency)})
-        if not amount or Decimal(amount) <= 0:
+        try:
+            diff_amount = Decimal(str(amount))
+        except (InvalidOperation, TypeError):
+            diff_amount = None
+        if not amount or diff_amount is None or not diff_amount.is_finite() \
+                or diff_amount <= 0:
             raise TemplateError("INVALID_ARGUMENT",
-                                "差异缺金额或金额非正，无法出核对建议分录",
+                                "差异缺金额、金额非正或非有限，无法出核对建议分录",
                                 detail={"diff_kind": diff.get("kind")})
         kind = diff.get("kind")
         if kind == "missing_in_right":

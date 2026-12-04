@@ -238,6 +238,18 @@ def test_correction_lines_reject_cross_currency():
     assert ei.value.code == "INVALID_ARGUMENT"
 
 
+def test_correction_lines_reject_non_finite_amount():
+    """差额本身也必须有限：Infinity/NaN 不得造出分录或抛原始异常。"""
+    recon = CrossborderRecon("s")
+    for amount in ("Infinity", "NaN"):
+        with pytest.raises(TemplateError) as ei:
+            recon.propose_correction_lines({
+                "kind": "amount_mismatch", "left_amount": amount,
+                "right_amount": "100", "left_currency": "CNY",
+                "right_currency": "CNY"})
+        assert ei.value.code == "INVALID_ARGUMENT", amount
+
+
 def test_correction_lines_whitelist_only():
     recon = CrossborderRecon("s")
     diff = {"kind": "missing_in_right", "left_raw": {"amount": "100",

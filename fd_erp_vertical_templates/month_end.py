@@ -45,7 +45,7 @@ def _pending_in_period(kernel: Any, period: str) -> list[dict[str, Any]]:
     rows = read_proposals(kernel, status="pending")
     pending: list[dict[str, Any]] = []
     for row in rows:
-        booked = str(row.get("booked_on") or "")
+        booked = str(row.get("booked_on") or row.get("bookedOn") or "")
         if not booked or booked.startswith(period):
             pending.append(row)
     return pending
