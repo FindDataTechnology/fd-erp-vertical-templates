@@ -504,6 +504,20 @@ def test_partial_fulfillment_releases_and_re_reserves_remainder(order_board):
     assert kernel.reservations[residual]["amount"] == "300"
 
 
+def test_expired_reservation_of_closed_order_is_released(order_board):
+    """已过期的占用在关单时仍走 release（释放允许；活着则靠 90 天窗口不释放）。"""
+    board, kernel, ids = order_board
+    kernel.state.update({"reserved": "0", "available": "5000"})
+    out = board.accept_order(ids["customer"], [
+        {"product_code": "P001", "qty": 1, "unit": "件"}], DAY)
+    board.confirm_order(out["request_id"], decided_by="owner")
+    stable = out["credit_reservation"]["stable_id"]
+    kernel.reservations[stable]["status"] = "expired"
+    done = board.complete_order(out["order_ref"])
+    assert done["status"] == "completed"
+    assert kernel.reservations[stable]["status"] == "released"
+
+
 def test_cancel_order_releases_reservation(order_board):
     board, kernel, ids = order_board
     kernel.state.update({"reserved": "0", "available": "5000"})
