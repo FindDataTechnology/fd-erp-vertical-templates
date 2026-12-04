@@ -366,6 +366,36 @@ def test_reject_requires_reason_and_blocks_projection(tmp_path):
     assert blocked.value.code == "WORKFLOW_STATE"
 
 
+def test_confirmed_document_cannot_project_twice(tmp_path):
+    """已确认单据再次投影不得重复累加余额/分录。"""
+    kernel = _StubKernel()
+    lane = InventoryLane(TENANT, tmp_path / "d", kernel)
+    lane.receive(ref="IR-20", warehouse=WH, occurred_at=DAY,
+                 lines=[{"product_code": "P-1", "qty": "5"}])
+    kernel.decide("IR-20:1:in")
+    assert lane.project("IR-20")["ok"] is True
+    balance = dict(kernel.balances)
+    with pytest.raises(TemplateError) as ei:
+        lane.project("IR-20")
+    assert ei.value.code == "WORKFLOW_STATE"
+    assert kernel.balances == balance
+
+
+def test_repeated_line_projection_is_idempotent(tmp_path):
+    """未定稿时逐行重试也只投影一次（以 stable_id 去重）。"""
+    kernel = _StubKernel()
+    lane = InventoryLane(TENANT, tmp_path / "d", kernel)
+    lane.receive(ref="IR-21", warehouse=WH, occurred_at=DAY,
+                 lines=[{"product_code": "P-1", "qty": "5"}])
+    kernel.decide("IR-21:1:in")
+    first = lane.project("IR-21", finalize=False)
+    balance = dict(kernel.balances)
+    second = lane.project("IR-21", finalize=False)
+    assert first["ok"] is True and second["ok"] is True
+    assert kernel.balances == balance
+    assert second["lines"][0]["duplicate"] is True
+
+
 def test_document_reads_face_labels_source(tmp_path):
     lane = InventoryLane(TENANT, tmp_path / "d", _StubKernel())
     lane.receive(ref="IR-13", warehouse=WH, occurred_at=DAY,

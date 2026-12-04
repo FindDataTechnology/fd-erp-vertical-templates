@@ -47,6 +47,16 @@ class EventLog:
                 fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
         os.replace(tmp, self._path)
 
+    def update(self, request_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        """按 request_id 局部更新一条事件的 payload（追加投影标记等）。"""
+        events = self.events()
+        target = next((e for e in events if e.get("request_id") == request_id), None)
+        if target is None:
+            return None
+        target.setdefault("payload", {}).update(patch)
+        self.rewrite(events)
+        return target
+
     def set_status(self, request_id: str, decision: str, *, decided_by: str,
                    reason: str | None = None) -> dict[str, Any] | None:
         """把 pending 请求置为 confirmed/rejected（其余事件零改动）。"""

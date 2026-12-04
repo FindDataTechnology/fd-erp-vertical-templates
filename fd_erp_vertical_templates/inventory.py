@@ -199,13 +199,30 @@ class InventoryLane:
         if str(doc.get("status")) == "rejected":
             raise TemplateError("WORKFLOW_STATE",
                                 f"库存作业单据已被驳回（{ref}），不可再投影")
+        if str(doc.get("status")) == "confirmed":
+            raise TemplateError("WORKFLOW_STATE",
+                                f"库存作业单据已确认（{ref}），不可重复投影")
+        projected = set(doc["payload"].get("projected") or [])
         results: list[dict[str, Any]] = []
         for item in doc["payload"]["lines"]:
             if line is not None and int(item["line"]) != int(line):
                 continue
             if side is not None and str(item.get("side") or "") != side:
                 continue
-            results.append(self._project_one(ref, item))
+            if item["stable_id"] in projected:
+                results.append({"line": item["line"],
+                                "side": item.get("side") or "",
+                                "stable_id": item["stable_id"],
+                                "sku": item["sku"], "ok": True,
+                                "duplicate": True,
+                                "note": "该行已投影（幂等，不重复累加）"})
+                continue
+            result = self._project_one(ref, item)
+            if result.get("ok"):
+                projected.add(item["stable_id"])
+            results.append(result)
+        if projected != set(doc["payload"].get("projected") or []):
+            self._log.update(ref, {"projected": sorted(projected)})
         if finalize and results and all(r.get("ok") for r in results) \
                 and not doc["payload"].get("errors"):
             self._log.set_status(ref, "confirmed", decided_by=settled_by)
