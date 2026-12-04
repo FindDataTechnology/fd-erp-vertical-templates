@@ -133,7 +133,7 @@ class HotelNightAudit:
 
         flows = self._flows_section(bookings, day)
         receipts = self._receipts_section(channels)
-        diffs = self._diffs_section(bookings, channels, day)
+        diffs = self._diffs_section(bookings, channels)
         occupancy = self._occupancy_section(bookings, flows, day)
 
         return {
@@ -205,11 +205,11 @@ class HotelNightAudit:
     # ---- 差异（四类）----
 
     def _diffs_section(self, bookings: list[dict[str, Any]],
-                       channels: dict[str, list[dict[str, Any]]],
-                       day: str) -> dict[str, Any]:
+                       channels: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
         # 差异核对只对当日到店：续住沿用前日结算，逐夜重复会误报缺笔
+        # （raw 无 checkin 键，用 read_day_bookings 标注的 stayover 判定）
         bookings = [b for b in bookings
-                    if str((b.get("raw") or {}).get("checkin") or day) == day]
+                    if not (b.get("raw") or {}).get("stayover")]
         diffs: list[dict[str, Any]] = []
         present_channels = {str((b.get("raw") or {}).get("channel") or "direct")
                             for b in bookings}
