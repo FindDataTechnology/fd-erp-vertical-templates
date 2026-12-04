@@ -95,7 +95,8 @@
      ]
     }
    ],
-   "caliber": "双方可核对；核对指令为持牌分账通道的输入数据；模板无资金执行面（二清红线），划转由品牌方经持牌通道执行"
+   "delivery_fee_included": true,
+   "caliber": "双方可核对；fees 含外卖平台佣金（delivery_fee_included）；核对指令为持牌分账通道的输入数据；模板无资金执行面（二清红线），划转由品牌方经持牌通道执行"
   },
   {
    "key": "rest-balance-board",

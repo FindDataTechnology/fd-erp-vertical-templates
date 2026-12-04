@@ -301,6 +301,9 @@ def test_restaurant_full_chain(kernel, reset_db, tmp_path):
         daily_results=[daily_a],
         share_terms={"brand_rate": "0.20", "rate_source": "加盟协议 2026-001"})
     assert statement["rows"][0]["store_id"] == st_a["entity_id"]
+    # fees 0.8 渠道 + 1.5 渠道 + 20 外卖佣金 = 22.3；245.5 - 22.3 = net 223.2
+    assert statement["rows"][0]["fees"] == "22.3"
+    assert statement["rows"][0]["brand_share"] == "44.64"
     assert statement["execution_face"].startswith("none")
     instructions = build_verification_instructions(statement)
     assert len(instructions) == 1

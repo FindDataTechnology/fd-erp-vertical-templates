@@ -59,7 +59,7 @@ def build_share_statement(*, period: str, brand: str, franchisee: str,
         receipts = report.get("receipts") or {}
         revenue = Decimal(flows.get("pos_total") or "0")
         fees = sum((Decimal((v or {}).get("fee_total") or "0")
-                    for k, v in receipts.items() if k != "delivery"), Decimal(0))
+                    for v in receipts.values()), Decimal(0))
         net = revenue - fees
         brand_share = (net * Decimal(brand_rate)).quantize(Decimal("0.01"))
         franchisee_share = net - brand_share
