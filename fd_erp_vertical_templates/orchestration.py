@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import asdict
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -33,6 +34,8 @@ from .masterdata import MasterData
 from .pricing import PricingRuleBook
 
 ORCH_SCHEMA = "erp-supply-orchestration/v1"
+
+logger = logging.getLogger(__name__)
 
 
 def _order_reservation_days() -> int:
@@ -700,16 +703,43 @@ class OrderOrchestrator:
     # ---- 受理 ----
 
     def accept_order(self, customer_id: str, lines: list[dict[str, Any]], day: str,
-                     *, requested_by: str = "agent") -> dict[str, Any]:
+                     *, requested_by: str = "agent",
+                     idempotency_key: str | None = None) -> dict[str, Any]:
         """订单受理：信用校验 → 取价 → 信用占用 → 订单提案（pending）。
 
         额度不足 fail-closed 拒单：返回 accepted=False + 额度明细解释
         （limit/ar_balance/reserved/available/requested/shortfall），不落订单、
         不占额度、不伪造可履约。
+
+        幂等：传 `idempotency_key`（调用方生成，建议含 tenant|customer|day|lines
+        摘要）时，订单号与信用占用 stable_id 都由该键确定性派生；同一键重复调用
+        返回首次结果、不二次占额。缺省保留随机单号（兼容旧调用），但此类订单
+        在网络重试/消息重投下会重复占额，故记 warn。
         """
         customer = self._master.get_entity(str(customer_id))
         if customer is None or customer["kind"] != "customer":
             raise TemplateError("NOT_FOUND", f"客户未建档：{customer_id}")
+        # 幂等键 → 确定性单号。先于冻结/取价检查：已受理订单的重放必须返回首次
+        # 结果，不得因主数据后来变更（如冻结）而改变。
+        keyed_ref = (_ref("SO", f"{self._tenant}|{idempotency_key}")
+                     if idempotency_key else None)
+        if keyed_ref is not None:
+            prior = next((e for e in self._events()
+                          if e.get("ref") == keyed_ref
+                          and e.get("record") == "order"), None)
+            if prior is not None:
+                payload = prior.get("payload", {})
+                reservation = payload.get("credit_reservation", {})
+                return {"accepted": True, "order_ref": keyed_ref,
+                        "status": prior.get("status"),
+                        "request_id": prior.get("request_id"),
+                        "amount_total": payload.get("amount_total"),
+                        "currency": payload.get("currency"),
+                        "credit_reservation": {
+                            "stable_id": reservation.get("stable_id"),
+                            "amount": reservation.get("amount")},
+                        "priced_lines": payload.get("lines", []),
+                        "duplicate": True}
         if customer.get("state") == "frozen":
             raise TemplateError("MASTER_DATA_STATE",
                                 f"客户已冻结，不得受理订单：{customer_id}")
@@ -791,8 +821,14 @@ class OrderOrchestrator:
         # ---- 3) 信用占用（账本记账；stable_id 幂等）----
         # 失效时点由模板层按单据类型给出：内核行业无关，不知道一张订单该活多久。
         # 未声明的占用无法被识别为孤儿（change: close-orphan-credit-reservations）。
-        order_seed = f"{self._tenant}|{customer_id}|{day}|{uuid.uuid4().hex}"
-        order_ref = _ref("SO", order_seed)
+        if keyed_ref is not None:
+            order_ref = keyed_ref
+        else:
+            order_ref = _ref(
+                "SO", f"{self._tenant}|{customer_id}|{day}|{uuid.uuid4().hex}")
+            logger.warning(
+                "accept_order 未提供 idempotency_key：订单 %s 不具备重试幂等性，"
+                "网络重试/消息重投会重复占用信用额度", order_ref)
         credit_stable = hashlib.sha1(
             f"credit-reserve|{self._tenant}|{order_ref}".encode()).hexdigest()
         expires_at = (
